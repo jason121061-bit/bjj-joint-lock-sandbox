@@ -236,3 +236,77 @@ export function resolveDualCollisions(
     if (maxCorePen <= 0.003) break;
   }
 }
+
+/**
+ * 动画帧专用核心躯干防穿模求解器：
+ * 仅分离 torso/head/pelvis 胶囊体（允许 allowedSkinOverlap 贴身压制接触，不反弹、不动手臂以免与 postIK 打架）。
+ */
+export function resolveCoreTorsoCollisions(
+  defender: Mannequin,
+  attacker: Mannequin,
+  mode: CollisionMode = 'joint_lock',
+  allowedSkinOverlap = 0.016,
+): void {
+  for (let iter = 0; iter < 5; iter++) {
+    const dc = extractBodyCapsules(defender);
+    const ac = extractBodyCapsules(attacker);
+
+    const corePairs: Array<[CapsulePrim, CapsulePrim]> = [
+      [dc.torso, ac.torso],
+      [dc.head, ac.torso],
+      [dc.torso, ac.head],
+      [dc.torso, ac.pelvis],
+      [dc.head, ac.head],
+    ];
+    if (mode === 'standing') {
+      corePairs.push([dc.pelvis, ac.torso], [dc.pelvis, ac.pelvis]);
+    }
+
+    let pushX = 0;
+    let pushY = 0;
+    let pushZ = 0;
+    let maxCorePen = 0;
+
+    for (const [dCap, aCap] of corePairs) {
+      const res = segmentSegmentDistance(dCap.a, dCap.b, aCap.a, aCap.b);
+      const pen = dCap.r + aCap.r - res.dist - allowedSkinOverlap;
+      if (pen > 0) {
+        if (pen > maxCorePen) maxCorePen = pen;
+        if (mode === 'top_pin') {
+          pushY = Math.max(pushY, pen);
+        } else if (mode === 'standing' || mode === 'guard_choke') {
+          let nx = res.normalAB.x;
+          let nz = res.normalAB.z;
+          const hLen = Math.hypot(nx, nz);
+          if (hLen < 0.05) {
+            nx = 0;
+            nz = mode === 'standing' ? 1 : -1;
+          } else {
+            nx /= hLen;
+            nz /= hLen;
+          }
+          pushX += nx * pen * 0.7;
+          pushZ += nz * pen * 0.7;
+        } else {
+          let nx = res.normalAB.x;
+          let ny = res.normalAB.y * 0.22;
+          let nz = res.normalAB.z;
+          const l = Math.hypot(nx, ny, nz) || 1;
+          pushX += (nx / l) * pen * 0.65;
+          pushY += Math.max(0, (ny / l) * pen * 0.18);
+          pushZ += (nz / l) * pen * 0.65;
+        }
+      }
+    }
+
+    if (maxCorePen > 0.002) {
+      attacker.translateWorld(pushX, pushY, pushZ);
+    }
+
+    defender.clampToMat(0.002);
+    attacker.clampToMat(0.002);
+
+    if (maxCorePen <= 0.003) break;
+  }
+}
+

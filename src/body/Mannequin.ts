@@ -1,7 +1,12 @@
 import * as THREE from 'three';
+import type { BlendedMannequinFrame, BoneKey, FighterProfile } from '../engine/tacticalTypes';
 import type { BodyEnvelope, JointAngles, LimbName, MannequinPlacement, WorldLandmarks } from '../model/types';
 
 const DEG = Math.PI / 180;
+
+function clampNum(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
 
 export interface MannequinPalette {
   front: number;
@@ -54,12 +59,27 @@ export const ATTACKER_PALETTE: MannequinPalette = {
 export const SOLID_COLORS = DEFENDER_PALETTE;
 
 export function computeBodyMorph(kg: number): { lenScale: number; girthScale: number } {
-  const safeKg = Math.max(45, Math.min(125, kg));
+  const safeKg = clampNum(kg, 45, 125);
   const t = (safeKg - 75) / 50; // -0.6 .. +1.0
   return {
     lenScale: 1.0 + t * 0.09,
     girthScale: 1.0 + t * 0.34,
   };
+}
+
+export function computeBodyMorphFromProfile(
+  heightCm: number,
+  weightKg: number,
+  wingspanCm: number,
+): { lenScale: number; girthScale: number; armLenScale: number } {
+  const h = clampNum(heightCm, 150, 205);
+  const kg = clampNum(weightKg, 45, 125);
+  const w = clampNum(wingspanCm, 150, 215);
+  const lenScale = clampNum(h / 175, 0.84, 1.18);
+  const bmi = kg / Math.pow(h / 100, 2);
+  const girthScale = clampNum(0.76 + (bmi - 18.5) * 0.032, 0.76, 1.38);
+  const armLenScale = clampNum(w / h, 0.88, 1.14);
+  return { lenScale, girthScale, armLenScale };
 }
 
 export function getBodyEnvelope(kg: number): BodyEnvelope {
@@ -79,6 +99,34 @@ export function getBodyEnvelope(kg: number): BodyEnvelope {
     headRadius: 0.105 * (0.68 + 0.32 * girthScale) * lenScale,
     upperArmLen: 0.285 * lenScale,
     forearmLen: 0.260 * lenScale,
+    thighLen: 0.415 * lenScale,
+    shinLen: 0.395 * lenScale,
+  };
+}
+
+export function getBodyEnvelopeFromProfile(
+  profile: Pick<FighterProfile, 'heightCm' | 'weightKg' | 'wingspanCm'>,
+): BodyEnvelope {
+  const { lenScale, girthScale, armLenScale } = computeBodyMorphFromProfile(
+    profile.heightCm,
+    profile.weightKg,
+    profile.wingspanCm,
+  );
+  return {
+    kg: profile.weightKg,
+    lenScale,
+    girthScale,
+    chestHalfDepth: 0.140 * girthScale * lenScale,
+    chestHalfWidth: 0.216 * girthScale * lenScale,
+    pelvisHalfDepth: 0.127 * girthScale * lenScale,
+    pelvisHalfWidth: 0.186 * girthScale * lenScale,
+    thighRadius: 0.102 * girthScale * lenScale,
+    shinRadius: 0.076 * girthScale * lenScale,
+    upperArmRadius: 0.070 * girthScale * lenScale,
+    forearmRadius: 0.060 * girthScale * lenScale,
+    headRadius: 0.105 * (0.68 + 0.32 * girthScale) * lenScale,
+    upperArmLen: 0.285 * lenScale * armLenScale,
+    forearmLen: 0.260 * lenScale * armLenScale,
     thighLen: 0.415 * lenScale,
     shinLen: 0.395 * lenScale,
   };
@@ -277,8 +325,11 @@ export class Mannequin {
   private readonly tmpVec = new THREE.Vector3();
 
   private readonly girthGroupsXZ: THREE.Object3D[] = [];
+  private readonly upperArmVisGroups: THREE.Object3D[] = [];
+  private readonly forearmVisGroups: THREE.Object3D[] = [];
   private readonly jointBalls: THREE.Object3D[] = [];
   private currentKg = 75;
+  private profileKey = '';
   private envelope: BodyEnvelope = getBodyEnvelope(75);
 
   constructor(palette: MannequinPalette = DEFENDER_PALETTE) {
@@ -442,7 +493,7 @@ export class Mannequin {
       // 收窄 gapTop/gapBot 至 0.010，消除大角度屈曲露黑缝
       upperVis.add(buildSolidSegment(0.285, 0.010, 0.010, 0.066, 0.072, 0.44, 0.056, 0.96, 1.06, upMat));
       shoulder.add(upperVis);
-      this.girthGroupsXZ.push(upperVis);
+      this.upperArmVisGroups.push(upperVis);
 
       const elbow = new THREE.Group();
       elbow.position.set(0, -0.285, 0);
@@ -463,7 +514,7 @@ export class Mannequin {
         foreVis.add(rotStripe);
       }
       forearmTwist.add(foreVis);
-      this.girthGroupsXZ.push(foreVis);
+      this.forearmVisGroups.push(foreVis);
 
       const wrist = new THREE.Group();
       wrist.position.set(0, -0.260, 0);
@@ -646,7 +697,8 @@ export class Mannequin {
   /** 根据真实体重缩放身高、肩宽、髋宽、躯干厚度和四肢围度（绝无装饰性假滑杆） */
   setBodyWeight(kg: number): void {
     const safe = Math.max(45, Math.min(125, kg));
-    if (Math.abs(safe - this.currentKg) < 0.05) return;
+    if (!this.profileKey && Math.abs(safe - this.currentKg) < 0.05) return;
+    this.profileKey = '';
     this.currentKg = safe;
     this.envelope = getBodyEnvelope(safe);
     const { lenScale, girthScale } = this.envelope;
@@ -658,6 +710,16 @@ export class Mannequin {
     for (const g of this.girthGroupsXZ) {
       g.scale.set(girthScale, 1, girthScale);
     }
+    for (const g of this.upperArmVisGroups) {
+      g.scale.set(girthScale, 1, girthScale);
+    }
+    for (const g of this.forearmVisGroups) {
+      g.scale.set(girthScale, 1, girthScale);
+    }
+    this.joints.elbowR.position.y = -0.285;
+    this.joints.elbowL.position.y = -0.285;
+    this.joints.wristR.position.y = -0.260;
+    this.joints.wristL.position.y = -0.260;
 
     // 肩宽与髋宽随体型同步拓宽（保证重磅选手肩膀真正变宽）
     const wScale = 0.45 + 0.55 * girthScale;
@@ -671,6 +733,82 @@ export class Mannequin {
     for (const b of this.jointBalls) {
       b.scale.setScalar(jScale);
     }
+    this.root.updateMatrixWorld(true);
+  }
+
+  /** 根据真实身高、体重（BMI 围度）、臂展比例完整变形（实战推演模式） */
+  setBodyProfile(profile: Pick<FighterProfile, 'heightCm' | 'weightKg' | 'wingspanCm'>): void {
+    const key = `${Math.round(profile.heightCm)}_${Math.round(profile.weightKg)}_${Math.round(profile.wingspanCm)}`;
+    if (this.profileKey === key) return;
+    this.profileKey = key;
+    this.currentKg = -1;
+
+    const { lenScale, girthScale, armLenScale } = computeBodyMorphFromProfile(
+      profile.heightCm,
+      profile.weightKg,
+      profile.wingspanCm,
+    );
+    this.envelope = getBodyEnvelopeFromProfile(profile);
+
+    this.root.scale.setScalar(lenScale);
+    for (const g of this.girthGroupsXZ) {
+      g.scale.set(girthScale, 1, girthScale);
+    }
+    for (const g of this.upperArmVisGroups) {
+      g.scale.set(girthScale, armLenScale, girthScale);
+    }
+    for (const g of this.forearmVisGroups) {
+      g.scale.set(girthScale, armLenScale, girthScale);
+    }
+    this.joints.elbowR.position.y = -0.285 * armLenScale;
+    this.joints.elbowL.position.y = -0.285 * armLenScale;
+    this.joints.wristR.position.y = -0.260 * armLenScale;
+    this.joints.wristL.position.y = -0.260 * armLenScale;
+
+    const wScale = 0.45 + 0.55 * girthScale;
+    this.joints.shoulderR.position.x = -0.236 * wScale;
+    this.joints.shoulderL.position.x = 0.236 * wScale;
+    this.joints.hipR.position.x = -0.112 * wScale;
+    this.joints.hipL.position.x = 0.112 * wScale;
+
+    const jScale = 0.78 + 0.22 * girthScale;
+    for (const b of this.jointBalls) {
+      b.scale.setScalar(jScale);
+    }
+    this.root.updateMatrixWorld(true);
+  }
+
+  /** 直接消费 PoseInterpolator 四元数 Slerp 帧（无欧拉万向锁抖动） */
+  applyBlendedFrame(frame: BlendedMannequinFrame): void {
+    const invLen = 1 / this.envelope.lenScale;
+    this.root.position.set(frame.position.x, 0, frame.position.z);
+    this.joints.pelvis.position.set(0, frame.position.y * invLen, 0);
+
+    const setQ = (key: BoneKey, obj: THREE.Object3D) => {
+      const q = frame.quaternions[key];
+      obj.quaternion.set(q[0], q[1], q[2], q[3]);
+    };
+    const j = this.joints;
+    setQ('pelvis', j.pelvis);
+    setQ('spine', j.spine);
+    setQ('neck', j.neck);
+    setQ('shoulderR', j.shoulderR);
+    setQ('elbowR', j.elbowR);
+    setQ('forearmTwistR', j.forearmTwistR);
+    setQ('wristR', j.wristR);
+    setQ('shoulderL', j.shoulderL);
+    setQ('elbowL', j.elbowL);
+    setQ('forearmTwistL', j.forearmTwistL);
+    setQ('wristL', j.wristL);
+    setQ('hipR', j.hipR);
+    setQ('kneeR', j.kneeR);
+    setQ('tibiaTwistR', j.tibiaTwistR);
+    setQ('ankleR', j.ankleR);
+    setQ('hipL', j.hipL);
+    setQ('kneeL', j.kneeL);
+    setQ('tibiaTwistL', j.tibiaTwistL);
+    setQ('ankleL', j.ankleL);
+
     this.root.updateMatrixWorld(true);
   }
 

@@ -20,6 +20,7 @@ export class CameraRig {
   public readonly controls: OrbitControls;
   private transition: CamTransition | null = null;
   private cleanupFns: Array<() => void> = [];
+  private userManualOverride = false;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -39,7 +40,7 @@ export class CameraRig {
     this.controls.rotateSpeed = 0.85;
     this.controls.zoomSpeed = 0.9;
     this.controls.minDistance = 0.95;
-    this.controls.maxDistance = 4.4;
+    this.controls.maxDistance = 5.2;
     this.controls.maxPolarAngle = Math.PI * 0.488;
     this.controls.minPolarAngle = 0.08;
     this.controls.touches = {
@@ -66,15 +67,17 @@ export class CameraRig {
       this.domElement.addEventListener(evt, prevent, { passive: false });
       this.cleanupFns.push(() => this.domElement.removeEventListener(evt, prevent));
     }
-    // 当用户开始手动转视角时，立即取消预设平滑插值，避免抢镜头
+    // 当用户开始手动转视角时，立即取消预设平滑插值并标记手动接管，绝不抢镜头
     const onStart = () => {
       this.transition = null;
+      this.userManualOverride = true;
     };
     this.controls.addEventListener('start', onStart);
     this.cleanupFns.push(() => this.controls.removeEventListener('start', onStart));
   }
 
   goToPreset(preset: CameraPresetConfig, durationMs = 360): void {
+    this.userManualOverride = false;
     this.transition = {
       startTime: performance.now(),
       duration: durationMs,
@@ -82,6 +85,30 @@ export class CameraRig {
       toPos: new THREE.Vector3(preset.position.x, preset.position.y, preset.position.z),
       fromTarget: this.controls.target.clone(),
       toTarget: new THREE.Vector3(preset.target.x, preset.target.y, preset.target.z),
+    };
+  }
+
+  /** 仅在用户未手动接管镜头时，平滑上下平移观察点（保持当前水平旋转角与缩放距离） */
+  softTrackTargetY(desiredY: number, lerpAlpha = 0.14): void {
+    if (this.userManualOverride || this.transition) return;
+    const dy = (desiredY - this.controls.target.y) * lerpAlpha;
+    if (Math.abs(dy) < 0.0008) return;
+    this.controls.target.y += dy;
+    this.camera.position.y += dy;
+  }
+
+  /** 一键视角居中：平移相机与目标点到两人中心，不改变旋转习惯 */
+  recenterOnPoint(target: { x: number; y: number; z: number }, durationMs = 320): void {
+    this.userManualOverride = false;
+    const toTarget = new THREE.Vector3(target.x, target.y, target.z);
+    const shift = toTarget.clone().sub(this.controls.target);
+    this.transition = {
+      startTime: performance.now(),
+      duration: durationMs,
+      fromPos: this.camera.position.clone(),
+      toPos: this.camera.position.clone().add(shift),
+      fromTarget: this.controls.target.clone(),
+      toTarget,
     };
   }
 

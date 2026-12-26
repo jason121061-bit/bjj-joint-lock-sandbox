@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { AnatomyOverlay } from '../body/AnatomyOverlay';
 import { ATTACKER_PALETTE, DEFENDER_PALETTE, Mannequin, toWorldLandmarks } from '../body/Mannequin';
-import { resolveDualCollisions } from '../model/collision';
+import { resolveCoreTorsoCollisions, resolveDualCollisions } from '../model/collision';
+import type { BlendedMannequinFrame, FighterProfile } from '../engine/tacticalTypes';
 import type {
   AnatomyLayerState,
   BiArticularMuscleId,
   BodyParams,
   CameraPresetConfig,
+  CollisionMode,
   DualScenePose,
   EscapeProgress,
   MechanicsOutput,
@@ -41,9 +43,11 @@ function createFloorLabelMesh(text: string, color: string): THREE.Mesh {
 
 /**
  * Three.js 双实体高对比舞台：
- * - defender：象牙白/石板灰 + 蓝左/钢灰右（受技者）
- * - attacker：战术青绿无道服实体人偶（施技者，全部 11 招默认开启）
- * - 完整解算链：体型缩放 -> 初定位 -> 双骨 IK -> 胶囊体碰撞分离 -> 垫面钳位
+ * - defender：象牙白/石板灰 + 蓝左/钢灰右（我方/受技者）
+ * - attacker：战术青绿无道服实体人偶（对手/施技者）
+ * - 兼容两种模式：
+ *   1) 实战推演关键帧动画（updateAnimatedFrame）：插值帧 → 核心躯干防穿模 → postIK → clampToMat
+ *   2) 自由调姿沙盒（updateSceneState）：保留原有支点垫块、解剖高亮层与完整交互
  */
 export class Stage3D {
   public readonly defender = new Mannequin(DEFENDER_PALETTE);
@@ -113,7 +117,7 @@ export class Stage3D {
       this.pointerDownPos = { x: e.clientX, y: e.clientY, t: performance.now() };
     };
     const onUp = (e: PointerEvent) => {
-      if (!this.pointerDownPos || !this.onTapFulcrum) return;
+      if (!this.pointerDownPos || !this.onTapFulcrum || !this.fulcrums.group.visible) return;
       const dx = e.clientX - this.pointerDownPos.x;
       const dy = e.clientY - this.pointerDownPos.y;
       const dt = performance.now() - this.pointerDownPos.t;
@@ -177,13 +181,72 @@ export class Stage3D {
     headLbl.position.set(0, 0.004, -1.16);
     const footLbl = createFloorLabelMesh('▼ 南 / 脚侧', '#e2e8f0');
     footLbl.position.set(0, 0.004, 1.18);
-    const rightLbl = createFloorLabelMesh('◀ 受技右肢侧', '#cbd5e1');
+    const rightLbl = createFloorLabelMesh('◀ 我方右肢侧', '#cbd5e1');
     rightLbl.position.set(-1.12, 0.004, 0.02);
     rightLbl.rotation.z = Math.PI / 2;
-    const leftLbl = createFloorLabelMesh('受技左肢侧 ▶', '#60a5fa');
+    const leftLbl = createFloorLabelMesh('我方左肢侧 ▶', '#60a5fa');
     leftLbl.position.set(1.12, 0.004, 0.02);
     leftLbl.rotation.z = -Math.PI / 2;
     this.scene.add(headLbl, footLbl, rightLbl, leftLbl);
+  }
+
+  /**
+   * 实战推演关键帧动画渲染管线（严格遵循微调顺序，避免 IK 与碰撞互相抖动）：
+   * 1. 应用身高/体重/臂展体型变形
+   * 2. 应用四元数 Slerp 插值帧
+   * 3. 核心躯干胶囊体防穿模（允许贴身压制接触，不动手臂）
+   * 4. 执行步级 postIK（抓腕/压脸/封闭腿锁不飘离）
+   * 5. 最终垫面防穿透钳位 clampToMat(0.002)
+   */
+  updateAnimatedFrame(
+    defFrame: BlendedMannequinFrame,
+    atkFrame: BlendedMannequinFrame,
+    userProfile: FighterProfile,
+    opponentProfile: FighterProfile,
+    collisionMode: CollisionMode,
+    postIK: ((d: Mannequin, a: Mannequin, t: number, u: FighterProfile, o: FighterProfile) => void) | undefined,
+    postIKT: number,
+    showAttacker: boolean,
+    cameraTargetY?: number,
+  ): void {
+    this.fulcrums.group.visible = false;
+    this.anatomy.group.visible = false;
+
+    this.defender.setBodyProfile(userProfile);
+    this.attacker.setBodyProfile(opponentProfile);
+
+    this.defender.applyBlendedFrame(defFrame);
+    this.attacker.applyBlendedFrame(atkFrame);
+    this.attacker.root.visible = showAttacker;
+
+    if (showAttacker) {
+      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.016);
+    }
+
+    if (postIK && showAttacker) {
+      postIK(this.defender, this.attacker, postIKT, userProfile, opponentProfile);
+    }
+
+    this.defender.clampToMat(0.002);
+    this.attacker.clampToMat(0.002);
+
+    if (typeof cameraTargetY === 'number' && Number.isFinite(cameraTargetY)) {
+      this.cameraRig.softTrackTargetY(cameraTargetY, 0.14);
+    }
+  }
+
+  recenterOnMannequins(): void {
+    const defChest = this.defender.getLandmarks().chest;
+    if (this.attacker.root.visible) {
+      const atkChest = this.attacker.getLandmarks().chest;
+      this.cameraRig.recenterOnPoint({
+        x: (defChest.x + atkChest.x) * 0.5,
+        y: Math.max(0.24, (defChest.y + atkChest.y) * 0.5),
+        z: (defChest.z + atkChest.z) * 0.5,
+      });
+    } else {
+      this.cameraRig.recenterOnPoint({ x: defChest.x, y: Math.max(0.24, defChest.y), z: defChest.z });
+    }
   }
 
   updateSceneState(
@@ -198,6 +261,9 @@ export class Stage3D {
     focusedMuscle: BiArticularMuscleId | null,
     escapeProgress: EscapeProgress | null,
   ): void {
+    this.fulcrums.group.visible = true;
+    this.anatomy.group.visible = true;
+
     // 1. 真实体重体型变形
     this.defender.setBodyWeight(body.defenderKg);
     this.attacker.setBodyWeight(body.attackerKg);
