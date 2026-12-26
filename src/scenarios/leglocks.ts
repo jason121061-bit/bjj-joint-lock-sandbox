@@ -1,3 +1,6 @@
+import * as THREE from 'three';
+import { getBodyEnvelope } from '../body/Mannequin';
+import { solveLimbIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
 import { evaluateInsideHeelHookMechanics, evaluatePainFirstJointLock } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
@@ -8,10 +11,11 @@ export const insideHeelHookScenario: ScenarioConfig = {
   phaseBadge: '锁',
   name: '内侧足跟勾',
   shortLabel: '锁·内侧足跟勾',
-  subtitle: '静默撕裂曲线：痛感偏晚，ACL/MCL 损伤可能先行（定稿前请找懂腿锁教练确认方向）',
+  subtitle: '完整双人实体鞍位/411 腿缠 · 静默撕裂曲线（定稿前请找懂腿锁教练确认方向）',
   metricMode: 'joint',
+  collisionMode: 'joint_lock',
   targetAnatomy: 'knee_acl_mcl',
-  defaultShowAttacker: false,
+  defaultShowAttacker: true,
   transitions: [
     { targetId: 'double_leg', label: '返回抱腿摔' },
     { targetId: 'kneebar', label: '膝十字固' },
@@ -123,11 +127,11 @@ export const insideHeelHookScenario: ScenarioConfig = {
   targetStructureLabel: '右膝前交叉韧带 (ACL) / 内侧副韧带 (MCL)',
   targetStructureDesc: '内侧足跟勾常出现“还不怎么痛，但膝部韧带已进入高负荷”的静默撕裂风险。',
   cameras: {
-    iso: { position: { x: -2.05, y: 1.48, z: 2.08 }, target: { x: -0.14, y: 0.34, z: 0.42 } },
-    front: { position: { x: -0.12, y: 0.88, z: 2.38 }, target: { x: -0.14, y: 0.32, z: 0.42 } },
-    side: { position: { x: -2.35, y: 0.74, z: 0.46 }, target: { x: -0.14, y: 0.32, z: 0.44 } },
-    top: { position: { x: -0.14, y: 2.75, z: 0.62 }, target: { x: -0.14, y: 0.24, z: 0.40 } },
-    closeup: { position: { x: -1.02, y: 0.78, z: 1.24 }, target: { x: -0.16, y: 0.34, z: 0.62 } },
+    iso: { position: { x: 1.85, y: 1.62, z: 2.18 }, target: { x: -0.22, y: 0.34, z: 0.44 } },
+    front: { position: { x: -0.22, y: 0.92, z: 2.48 }, target: { x: -0.22, y: 0.32, z: 0.44 } },
+    side: { position: { x: -2.55, y: 0.78, z: 0.46 }, target: { x: -0.22, y: 0.32, z: 0.44 } },
+    top: { position: { x: -0.22, y: 2.85, z: 0.62 }, target: { x: -0.22, y: 0.24, z: 0.42 } },
+    closeup: { position: { x: -1.16, y: 0.82, z: 1.24 }, target: { x: -0.20, y: 0.32, z: 0.64 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -139,7 +143,9 @@ export const insideHeelHookScenario: ScenarioConfig = {
       body,
     });
   },
-  computeDualPose(values, enabledFulcrums) {
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
     const twist = values.heelTwist ?? 16;
     const roll = (values.rollEscape ?? 18) / 100;
     const hasKneeLine = enabledFulcrums.has('knee_line');
@@ -158,7 +164,7 @@ export const insideHeelHookScenario: ScenarioConfig = {
         shoulderFlexL: 34,
         shoulderAbductL: 24,
         elbowFlexL: 62,
-        hipFlexR: 54,
+        hipFlexR: 52,
         hipAbductR: -10,
         kneeFlexR: 48,
         tibiaTwistR: twist,
@@ -171,29 +177,92 @@ export const insideHeelHookScenario: ScenarioConfig = {
       groundMode: 'mat' as const,
     };
 
+    // 施技者坐入鞍位/411（Inside Ashi Garami），在受技者右腿外侧按体型保持真实间距
+    const atkX = -(defEnv.thighRadius + atkEnv.pelvisHalfDepth + (hasKneeLine ? 0.30 : 0.62));
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 65,
-        pelvisTurn: 125,
-        spineFlex: 18,
-        shoulderFlexR: 68,
-        shoulderAbductR: -20,
-        elbowFlexR: 84,
-        shoulderFlexL: 66,
-        shoulderAbductL: 16,
-        elbowFlexL: 82,
-        hipFlexR: hasKneeLine ? 88 : 42,
+        pelvisTilt: 42,
+        pelvisTurn: 112,
+        spineFlex: 16,
+        neckFlex: 14,
+        hipFlexR: 84,
         hipAbductR: -18,
         kneeFlexR: 92,
-        hipFlexL: hasHip ? 84 : 48,
-        hipAbductL: 22,
+        hipFlexL: 84,
+        hipAbductL: 18,
         kneeFlexL: 88,
       }),
-      offset: { x: hasKneeLine ? -0.44 : -0.78, y: 0, z: 0.64 },
+      offset: { x: atkX, y: 0, z: 0.62 },
       groundMode: 'mat' as const,
     };
 
     return { defender, attacker };
+  },
+  applyPostPoseIK(defender, attacker, _values, enabledFulcrums, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const defLm = defender.getLandmarks();
+    const atkLm = attacker.getLandmarks();
+    const hasKneeLine = enabledFulcrums.has('knee_line');
+    const hasHip = enabledFulcrums.has('hip_block');
+    const hasCup = enabledFulcrums.has('heel_cup');
+
+    // 右腿（膝线夹腿）：绕过受技者右大腿膝线之上压锁
+    const kneeLineTarget = hasKneeLine
+      ? new THREE.Vector3(defLm.kneeR.x + defEnv.thighRadius + 0.08, 0.14, defLm.kneeR.z - 0.12)
+      : new THREE.Vector3(atkLm.hipR.x - 0.28, 0.10, atkLm.pelvis.z + 0.36);
+    solveLimbIK(
+      attacker,
+      'legR',
+      kneeLineTarget,
+      new THREE.Vector3(defLm.kneeR.x - 0.08, defLm.kneeR.y + 0.28, defLm.kneeR.z - 0.16),
+      130,
+    );
+
+    // 左腿（髋部阻挡）：顶住受技者右髋外侧防滚逃
+    const hipBlockTarget = hasHip
+      ? new THREE.Vector3(defLm.hipR.x - defEnv.pelvisHalfWidth * 0.6, defLm.hipR.y + 0.16, defLm.hipR.z + 0.14)
+      : new THREE.Vector3(atkLm.hipL.x - 0.26, 0.10, atkLm.pelvis.z - 0.30);
+    solveLimbIK(
+      attacker,
+      'legL',
+      hipBlockTarget,
+      new THREE.Vector3(defLm.hipR.x - 0.22, defLm.hipR.y + 0.32, defLm.hipR.z - 0.04),
+      128,
+    );
+
+    // 先将腿部 IK 完成后的施技者准确落回垫面 y=0.002，再解双手足跟杯扣 IK
+    const minY = attacker.getMinGroundY();
+    if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+
+    const atkLmG = attacker.getLandmarks();
+    // 双手足跟杯扣：直接环抱受技者右脚跟跟骨与踝部
+    if (hasCup) {
+      solveLimbIK(
+        attacker,
+        'armR',
+        defLm.heelR.clone().add(new THREE.Vector3(0.02, -0.02, 0.0)),
+        new THREE.Vector3(atkLmG.shoulderR.x - 0.18, defLm.ankleR.y - 0.02, defLm.ankleR.z + 0.22),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        defLm.ankleR.clone().add(new THREE.Vector3(0.02, 0.04, 0.02)),
+        new THREE.Vector3(atkLmG.shoulderL.x - 0.16, defLm.ankleR.y + 0.18, defLm.ankleR.z - 0.18),
+      );
+    } else {
+      solveLimbIK(
+        attacker,
+        'armR',
+        atkLmG.chest.clone().add(new THREE.Vector3(0.08, -0.10, -0.12)),
+        new THREE.Vector3(atkLmG.shoulderR.x - 0.24, atkLmG.chest.y, atkLmG.shoulderR.z),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        atkLmG.chest.clone().add(new THREE.Vector3(-0.08, -0.10, -0.12)),
+        new THREE.Vector3(atkLmG.shoulderL.x + 0.24, atkLmG.chest.y, atkLmG.shoulderL.z),
+      );
+    }
   },
   computePadLayout(defLm, _atkLm, sv) {
     const lock = (sv.kneeLock ?? 86) / 100;
@@ -238,13 +307,13 @@ export const insideHeelHookScenario: ScenarioConfig = {
       const wob = Math.sin(t * Math.PI * 6) * (1 - t * 0.35);
       return {
         sliderOverrides: {},
-        poseOverlay: { pelvisSide: wob * 3.0, tibiaTwistR: (baseValues.heelTwist ?? 26) + Math.abs(wob) * 1.8 },
+        poseOverlay: { pelvisSide: wob * 3.0, tibiaTwistR: (baseValues.heelTwist ?? 16) + Math.abs(wob) * 1.8 },
         escaped: false,
       };
     }
     return {
       sliderOverrides: {
-        heelTwist: lerp(baseValues.heelTwist ?? 26, 2, ease),
+        heelTwist: lerp(baseValues.heelTwist ?? 16, 2, ease),
         kneeLock: lerp(baseValues.kneeLock ?? 86, 18, ease),
         rollEscape: lerp(baseValues.rollEscape ?? 18, 92, ease),
       },
@@ -260,10 +329,11 @@ export const kneebarScenario: ScenarioConfig = {
   phaseBadge: '锁',
   name: '膝十字固',
   shortLabel: '锁·膝十字固',
-  subtitle: '膝关节超伸锁：髋顶膝盖上方 · 伸膝与抱踝距离杠杆',
+  subtitle: '完整双人实体膝超伸锁 · 髋顶膝盖上方 · 双腿夹紧大腿 · 双臂抱踝',
   metricMode: 'joint',
+  collisionMode: 'joint_lock',
   targetAnatomy: 'knee_post',
-  defaultShowAttacker: false,
+  defaultShowAttacker: true,
   transitions: [
     { targetId: 'inside_heel_hook', label: '返回足跟勾' },
   ],
@@ -376,15 +446,15 @@ export const kneebarScenario: ScenarioConfig = {
   targetStructureLabel: '右膝后关节囊与韧带群',
   targetStructureDesc: '膝关节超伸时后侧关节囊与交叉韧带承受牵拉，痛感提醒应及时拍垫。',
   cameras: {
-    iso: { position: { x: -2.28, y: 1.68, z: 2.22 }, target: { x: -0.14, y: 0.42, z: 0.25 } },
-    front: { position: { x: -0.14, y: 1.05, z: 2.65 }, target: { x: -0.14, y: 0.45, z: 0.22 } },
-    side: { position: { x: -2.55, y: 0.85, z: 0.25 }, target: { x: -0.14, y: 0.42, z: 0.25 } },
-    top: { position: { x: -0.14, y: 2.95, z: 0.55 }, target: { x: -0.14, y: 0.28, z: 0.22 } },
-    closeup: { position: { x: -1.12, y: 1.02, z: 1.08 }, target: { x: -0.16, y: 0.48, z: 0.36 } },
+    iso: { position: { x: -2.35, y: 1.65, z: 2.28 }, target: { x: -0.10, y: 0.42, z: 0.30 } },
+    front: { position: { x: -0.10, y: 1.02, z: 2.75 }, target: { x: -0.10, y: 0.45, z: 0.25 } },
+    side: { position: { x: -2.65, y: 0.85, z: 0.30 }, target: { x: -0.10, y: 0.42, z: 0.30 } },
+    top: { position: { x: -0.10, y: 2.95, z: 0.55 }, target: { x: -0.10, y: 0.28, z: 0.26 } },
+    closeup: { position: { x: -1.16, y: 1.02, z: 1.12 }, target: { x: -0.12, y: 0.48, z: 0.42 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
-    const straight = values.straighten ?? 74;
+    const straight = values.straighten ?? 62;
     const hasHip = enabledFulcrums.has('hip_above_knee');
     return evaluatePainFirstJointLock({
       fulcrums: this.fulcrums,
@@ -392,9 +462,9 @@ export const kneebarScenario: ScenarioConfig = {
       keyFulcrumId: 'hip_above_knee',
       grip,
       body,
-      tightness: values.tightness ?? 82,
+      tightness: values.tightness ?? 78,
       primaryDrive: straight,
-      secondaryDrive: hasHip ? (values.hipPush ?? 68) : 0,
+      secondaryDrive: hasHip ? (values.hipPush ?? 56) : 0,
       resist: values.bendResist ?? 22,
       resistLeverage: 1 - (straight - 15) / 80,
       baseLever: 2.6,
@@ -409,8 +479,10 @@ export const kneebarScenario: ScenarioConfig = {
       },
     });
   },
-  computeDualPose(values, enabledFulcrums) {
-    const straight = (values.straighten ?? 74) / 100;
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const straight = (values.straighten ?? 62) / 100;
     const bend = (values.bendResist ?? 22) / 100;
     const hasHip = enabledFulcrums.has('hip_above_knee');
     const kneeFlexR = Math.max(-10, lerp(78, -10, straight) + bend * 28 * (1 - straight * 0.85));
@@ -438,30 +510,84 @@ export const kneebarScenario: ScenarioConfig = {
       groundMode: 'mat' as const,
     };
 
+    const atkZ = defEnv.thighLen * 0.55 + atkEnv.pelvisHalfDepth + (hasHip ? 0.22 : 0.62);
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 68,
+        pelvisTilt: 72,
         pelvisTurn: 180,
-        spineFlex: 16,
-        shoulderFlexR: 78,
-        elbowFlexR: 72,
-        shoulderFlexL: 78,
-        elbowFlexL: 72,
-        hipFlexR: 72,
-        hipAbductR: -18,
-        kneeFlexR: 84,
-        hipFlexL: 72,
-        hipAbductL: 18,
-        kneeFlexL: 84,
+        spineFlex: 12,
+        hipFlexR: 82,
+        hipAbductR: -20,
+        kneeFlexR: 86,
+        hipFlexL: 82,
+        hipAbductL: 20,
+        kneeFlexL: 86,
       }),
-      offset: { x: -0.10, y: 0, z: hasHip ? 0.56 : 0.90 },
+      offset: { x: -defEnv.pelvisHalfWidth * 0.6, y: 0, z: atkZ },
       groundMode: 'mat' as const,
     };
 
     return { defender, attacker };
   },
+  applyPostPoseIK(defender, attacker, _values, enabledFulcrums, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const defLm = defender.getLandmarks();
+    const hasClamp = enabledFulcrums.has('leg_clamp');
+    const hasHug = enabledFulcrums.has('ankle_hug');
+
+    // 施技者双腿夹在受技者右大腿两侧防抽腿（pelvisTurn 180: R=+X, L=-X）
+    const clampSpread = hasClamp ? defEnv.thighRadius + 0.04 : defEnv.thighRadius + 0.28;
+    solveLimbIK(
+      attacker,
+      'legR',
+      new THREE.Vector3(defLm.hipR.x + clampSpread, 0.14, defLm.hipR.z + 0.06),
+      new THREE.Vector3(defLm.hipR.x + clampSpread + 0.12, defLm.hipR.y + 0.28, defLm.hipR.z + 0.18),
+      128,
+    );
+    solveLimbIK(
+      attacker,
+      'legL',
+      new THREE.Vector3(defLm.hipR.x - clampSpread, 0.14, defLm.hipR.z + 0.06),
+      new THREE.Vector3(defLm.hipR.x - clampSpread - 0.12, defLm.hipR.y + 0.28, defLm.hipR.z + 0.18),
+      128,
+    );
+
+    // 先将腿部 IK 完成后的施技者落回垫面 y=0.002，再解双臂抱踝 IK
+    const minY = attacker.getMinGroundY();
+    if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+
+    const atkLmG = attacker.getLandmarks();
+    // 双臂紧抱受技者右脚踝远端（R=+X, L=-X）
+    if (hasHug) {
+      solveLimbIK(
+        attacker,
+        'armR',
+        defLm.ankleR.clone().add(new THREE.Vector3(0.04, -0.02, 0.0)),
+        new THREE.Vector3(defLm.ankleR.x + 0.28, defLm.ankleR.y + 0.02, atkLmG.chest.z),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        defLm.ankleR.clone().add(new THREE.Vector3(-0.04, 0.02, 0.0)),
+        new THREE.Vector3(defLm.ankleR.x - 0.28, defLm.ankleR.y + 0.02, atkLmG.chest.z),
+      );
+    } else {
+      solveLimbIK(
+        attacker,
+        'armR',
+        atkLmG.chest.clone().add(new THREE.Vector3(0.14, -0.10, -0.14)),
+        new THREE.Vector3(atkLmG.shoulderR.x + 0.24, atkLmG.chest.y, atkLmG.shoulderR.z),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        atkLmG.chest.clone().add(new THREE.Vector3(-0.14, -0.10, -0.14)),
+        new THREE.Vector3(atkLmG.shoulderL.x - 0.24, atkLmG.chest.y, atkLmG.shoulderL.z),
+      );
+    }
+  },
   computePadLayout(defLm, _atkLm, sv) {
-    const tight = (sv.tightness ?? 82) / 100;
+    const tight = (sv.tightness ?? 78) / 100;
     return [
       {
         id: 'hip_above_knee',
@@ -505,8 +631,8 @@ export const kneebarScenario: ScenarioConfig = {
     }
     return {
       sliderOverrides: {
-        straighten: lerp(baseValues.straighten ?? 74, 14, ease),
-        hipPush: lerp(baseValues.hipPush ?? 68, 10, ease),
+        straighten: lerp(baseValues.straighten ?? 62, 14, ease),
+        hipPush: lerp(baseValues.hipPush ?? 56, 10, ease),
         bendResist: lerp(baseValues.bendResist ?? 22, 92, ease),
       },
       poseOverlay: { hipTwistR: lerp(0, 32, ease), kneeFlexR: lerp(12, 98, ease) },

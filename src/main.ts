@@ -89,9 +89,11 @@ function bootstrap(): void {
       state.enabledFulcrums,
       state.sliderValues,
       state.mechanics,
+      state.body,
       state.showAttacker,
       state.anatomyLayers,
       state.focusedMuscle,
+      state.escapeProgress,
     );
     dashboard.update(state.mechanics, sc.metricMode, sc.chokeSafetyNote);
     controlPanel.sync(sc, state);

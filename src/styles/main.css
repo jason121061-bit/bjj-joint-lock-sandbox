@@ -263,13 +263,16 @@ summary,
 
 /* === 常驻仪表 === */
 .dashboard {
+  position: relative;
+  z-index: 2;
   flex: 0 0 auto;
-  padding: 6px 10px;
+  padding: 5px 10px 6px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .metrics-grid {
@@ -329,23 +332,33 @@ summary,
 }
 
 .disclaimer-text {
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1.25;
   color: var(--text-muted);
   white-space: nowrap;
 }
 
-/* === 独立滚动控制区 === */
+/* === 独立滚动控制区（改为 block 彻底消除移动端 WebKit flex 滚动半行裁切） === */
 .panel-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  display: block;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  padding: 10px 12px calc(44px + var(--safe-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  scroll-padding-top: 14px;
+  scroll-padding-bottom: 36px;
+  padding: 12px 12px calc(52px + var(--safe-bottom));
+}
+
+.panel-scroll > .panel-card,
+.panel-scroll > .accordion {
+  margin-bottom: 12px;
+}
+
+.panel-scroll > :last-child {
+  margin-bottom: 0;
 }
 
 .panel-card {
@@ -356,6 +369,7 @@ summary,
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .card-head {
@@ -588,7 +602,8 @@ summary,
 }
 
 .disclaimer-line {
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1.25;
   color: var(--text-muted);
 }
 
@@ -667,6 +682,18 @@ summary,
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+  min-width: 0;
+  overflow: visible;
+}
+
+.weight-grid .slider-block {
+  min-width: 0;
+  overflow: visible;
+}
+
+.weight-grid .slider-label {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .color-key-row {

@@ -1,5 +1,8 @@
+import * as THREE from 'three';
+import { getBodyEnvelope } from '../body/Mannequin';
+import { solveLimbIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
-import { evaluateControlMechanics } from '../model/mechanics';
+import { clamp, evaluateControlMechanics } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
 
 export const sideControlPinScenario: ScenarioConfig = {
@@ -8,8 +11,9 @@ export const sideControlPinScenario: ScenarioConfig = {
   phaseBadge: '压',
   name: '侧控压制',
   shortLabel: '压·侧控压制',
-  subtitle: '上位压制困人：上面压一个实体人偶 · 感受枕头手与封髋楔为何让人逃不掉',
+  subtitle: '上位压制困人：胸压胸接地 · 枕头手扭头 · 封髋膝楔（按双方体型动态贴合防穿模）',
   metricMode: 'pin',
+  collisionMode: 'top_pin',
   targetAnatomy: 'core_hip',
   defaultShowAttacker: true,
   transitions: [
@@ -29,7 +33,7 @@ export const sideControlPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '撑起留缝',
       rightHint: '脚趾蹬地砸胸',
-      description: '压重不是单纯躺着，而是双脚蹬垫把全身重力集中压进对方胸口肋骨。',
+      description: '压重不是凌空平板支撑，而是双膝与脚趾扎实踩垫、胸口贴死对方胸口。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
     {
@@ -42,7 +46,7 @@ export const sideControlPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '头部正中',
       rightHint: '下巴拧离上位',
-      description: '手臂枕住后颈并用肩部把对方脸扭向外侧：人一旦无法面向你，就几乎虾行逃不掉！',
+      description: '手臂枕住后颈并用肩部把对方脸扭向外侧：无法面向你，就很难起桥虾行逃出！',
       requiresFulcrum: 'crossface_wedge',
       disabledReason: '「枕头手压脸扭头」已移除，下位者可转回看你并起桥虾行。',
       formatValue: (v) => `${Math.round(v)}%`,
@@ -57,7 +61,7 @@ export const sideControlPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '空出大洞',
       rightHint: '贴死无隙',
-      description: '收紧近侧膝盖贴髋、远侧腋下兜紧，不给对方插回自己右膝（恢复防守）。',
+      description: '收紧近侧膝盖贴髋、远侧腋下兜紧，不给对方插回右膝。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
     {
@@ -70,7 +74,7 @@ export const sideControlPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '平躺放松',
       rightHint: '全力起桥虾行',
-      description: '模拟下方选手用双手框架顶胸、起桥虾行把近侧膝盖塞回中间。',
+      description: '模拟下方选手用近侧框架顶胸、起桥虾行把右膝塞回中间。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
   ],
@@ -135,11 +139,11 @@ export const sideControlPinScenario: ScenarioConfig = {
   targetStructureLabel: '下位者颈胸旋转轴与近侧髋缝',
   targetStructureDesc: '当“枕头手扭头”与“封髋膝楔”同时封堵，下位者无法形成起桥虾行的连贯发力链。',
   cameras: {
-    iso: { position: { x: -2.35, y: 1.85, z: 2.05 }, target: { x: -0.15, y: 0.25, z: -0.04 } },
-    front: { position: { x: -0.18, y: 1.02, z: 2.55 }, target: { x: -0.15, y: 0.25, z: 0.0 } },
-    side: { position: { x: -2.65, y: 0.88, z: -0.04 }, target: { x: -0.15, y: 0.24, z: -0.04 } },
-    top: { position: { x: -0.15, y: 2.95, z: 0.20 }, target: { x: -0.15, y: 0.20, z: 0.0 } },
-    closeup: { position: { x: -1.18, y: 1.05, z: 0.92 }, target: { x: -0.12, y: 0.28, z: -0.18 } },
+    iso: { position: { x: -2.35, y: 1.75, z: 2.05 }, target: { x: -0.18, y: 0.25, z: -0.05 } },
+    front: { position: { x: -0.18, y: 0.98, z: 2.55 }, target: { x: -0.18, y: 0.24, z: -0.05 } },
+    side: { position: { x: -2.70, y: 0.65, z: -0.05 }, target: { x: -0.18, y: 0.24, z: -0.05 } },
+    top: { position: { x: -0.18, y: 2.95, z: 0.20 }, target: { x: -0.18, y: 0.20, z: -0.05 } },
+    closeup: { position: { x: -1.18, y: 0.95, z: 0.92 }, target: { x: -0.12, y: 0.26, z: -0.15 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -164,35 +168,36 @@ export const sideControlPinScenario: ScenarioConfig = {
       },
     });
   },
-  computeDualPose(values, enabledFulcrums) {
-    const weight = (values.chestWeight ?? 82) / 100;
-    const cf = (values.crossface ?? 78) / 100;
-    const tight = (values.tightness ?? 80) / 100;
-    const bridge = (values.bridgeEscape ?? 26) / 100;
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const weight = clamp((values.chestWeight ?? 82) / 100, 0, 1);
+    const cf = clamp((values.crossface ?? 78) / 100, 0, 1);
+    const tight = clamp((values.tightness ?? 80) / 100, 0, 1);
+    const bridge = clamp((values.bridgeEscape ?? 26) / 100, 0, 1);
 
     const hasCF = enabledFulcrums.has('crossface_wedge');
     const hasHipKnee = enabledFulcrums.has('hip_knee_wedge');
-    const hasFar = enabledFulcrums.has('far_underhook');
 
-    const neckTwist = hasCF ? lerp(6, 52, cf) : lerp(0, -18, bridge);
-    const hipLift = bridge * (hasCF && hasHipKnee ? 0.03 : 0.14);
+    const neckTwist = hasCF ? lerp(10, 52, cf) : lerp(0, -18, bridge);
+    const hipLift = bridge * (hasCF && hasHipKnee ? 0.025 : 0.11);
 
     const defender = {
       pose: createBasePose({
         pelvisTilt: 0,
-        pelvisSide: bridge * (hasCF && hasHipKnee ? -3 : -24),
+        pelvisSide: bridge * (hasCF && hasHipKnee ? -3 : -20),
         spineFlex: 4,
         neckTurn: neckTwist,
         neckFlex: hasCF ? 8 : 14,
-        shoulderFlexR: 48 + bridge * 16,
-        shoulderAbductR: -22,
-        elbowFlexR: 86,
+        shoulderFlexR: 46,
+        shoulderAbductR: -28,
+        elbowFlexR: 84,
         shoulderFlexL: 42,
         shoulderAbductL: 24,
         elbowFlexL: 82,
-        hipFlexR: hasHipKnee ? 52 : 76 + bridge * 22,
+        hipFlexR: hasHipKnee ? 52 : 76 + bridge * 20,
         hipAbductR: -18,
-        kneeFlexR: 86,
+        kneeFlexR: 88,
         hipFlexL: 58,
         hipAbductL: 16,
         kneeFlexL: 88,
@@ -201,34 +206,102 @@ export const sideControlPinScenario: ScenarioConfig = {
       groundMode: 'mat' as const,
     };
 
-    // 施技者（战术青绿）：沉肩胸贴胸死压在受技者右侧，左臂枕头手横扣颈侧、右臂兜远侧腋下
-    const hoverY = lerp(0.46, 0.25, weight);
+    // 施技者严格对准受技者**胸廓中心**（绝不压偏到颈部），高度由双方实际胸厚包络精确算出！
+    const defChestTopY = defEnv.chestHalfDepth * 2.0 + 0.02 + hipLift;
+    const chestHoverGap = lerp(0.11, 0.0, weight);
+    const atkPelvisY = defChestTopY + atkEnv.chestHalfDepth * 0.85 + chestHoverGap;
+    const atkOffsetX = -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth * lerp(0.65, 0.25, tight));
+
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 180 - lerp(4, 10, weight),
+        pelvisTilt: 180 - lerp(4, 14, weight), // 胸口低沉贴实胸口，骨盆斜落向垫面
         pelvisTurn: 90,
-        spineFlex: 10,
-        neckFlex: 8,
-        shoulderFlexL: hasCF ? 62 : 24,
-        shoulderAbductL: hasCF ? 18 : 66,
-        shoulderTwistL: hasCF ? -64 : -10,
-        elbowFlexL: hasCF ? 88 : 28,
-        shoulderFlexR: hasFar ? 66 : 26,
-        shoulderAbductR: hasFar ? -18 : -64,
-        shoulderTwistR: hasFar ? 62 : 10,
-        elbowFlexR: hasFar ? 84 : 30,
-        hipFlexR: hasHipKnee ? lerp(64, 88, tight) : 28,
-        hipAbductR: -24,
-        kneeFlexR: hasHipKnee ? 102 : 48,
+        spineFlex: -6,
+        neckFlex: 12,
+        shoulderFlexL: 56,
+        shoulderAbductL: 20,
+        elbowFlexL: 78,
+        shoulderFlexR: 56,
+        shoulderAbductR: -20,
+        elbowFlexR: 78,
+        hipFlexR: 62,
+        hipAbductR: -20,
+        kneeFlexR: 96,
         hipFlexL: 34,
-        hipAbductL: 32,
-        kneeFlexL: 48,
+        hipAbductL: 24,
+        kneeFlexL: 58,
       }),
-      offset: { x: lerp(-0.56, -0.34, tight), y: hoverY, z: -0.06 },
-      groundMode: 'manual' as const,
+      offset: { x: atkOffsetX, y: atkPelvisY, z: -0.14 },
+      groundMode: 'pin_contact' as const,
     };
 
     return { defender, attacker };
+  },
+  applyPostPoseIK(defender, attacker, values, enabledFulcrums, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const defLm = defender.getLandmarks();
+    const atkLm = attacker.getLandmarks();
+    const hasCF = enabledFulcrums.has('crossface_wedge');
+    const hasHipKnee = enabledFulcrums.has('hip_knee_wedge');
+    const hasFar = enabledFulcrums.has('far_underhook');
+    const tight = clamp((values.tightness ?? 80) / 100, 0, 1);
+
+    // 施技者右膝（封髋膝楔）和左脚尖**扎实踩在垫面上**，告别凌空平板支撑！
+    const kneeTargetR = hasHipKnee
+      ? new THREE.Vector3(defLm.hipR.x - defEnv.pelvisHalfWidth - 0.05, 0.075, defLm.hipR.z - 0.02)
+      : new THREE.Vector3(atkLm.hipR.x - 0.34, 0.075, defLm.hipR.z + 0.16);
+    solveLimbIK(
+      attacker,
+      'legR',
+      new THREE.Vector3(kneeTargetR.x - 0.34, 0.06, kneeTargetR.z + 0.18),
+      new THREE.Vector3(kneeTargetR.x, 0.12, kneeTargetR.z),
+      118,
+    );
+    solveLimbIK(
+      attacker,
+      'legL',
+      new THREE.Vector3(atkLm.hipL.x - 0.52, 0.06, defLm.chest.z - 0.36 - (1 - tight) * 0.10),
+      new THREE.Vector3(atkLm.hipL.x - 0.32, 0.14, defLm.chest.z - 0.28),
+      95,
+    );
+
+    // 左臂 Crossface 枕头手绕过下颌压向远侧颈肩
+    const cfTarget = hasCF
+      ? new THREE.Vector3(defLm.shoulderL.x + 0.04, 0.08, defLm.neck.z - 0.06)
+      : new THREE.Vector3(atkLm.shoulderL.x + 0.10, 0.20, defLm.head.z - 0.24);
+    solveLimbIK(
+      attacker,
+      'armL',
+      cfTarget,
+      new THREE.Vector3(defLm.head.x - defEnv.headRadius - 0.18, 0.24, defLm.head.z - 0.18),
+    );
+
+    // 右臂控制远侧腋下
+    const farTarget = hasFar
+      ? new THREE.Vector3(defLm.shoulderL.x + 0.06, defLm.shoulderL.y + 0.02, defLm.chest.z + 0.16)
+      : new THREE.Vector3(atkLm.shoulderR.x - 0.12, 0.20, defLm.pelvis.z + 0.22);
+    solveLimbIK(
+      attacker,
+      'armR',
+      farTarget,
+      new THREE.Vector3(defLm.chest.x, defLm.chest.y + 0.28, defLm.chest.z + 0.30),
+    );
+
+    // 受技者近侧右臂做真实框架顶在施技者胸肩前侧（远离施技者骨盆防穿模！）
+    const atkLm2 = attacker.getLandmarks();
+    solveLimbIK(
+      defender,
+      'armR',
+      new THREE.Vector3(atkLm2.chest.x + 0.06, atkLm2.chest.y + 0.04, atkLm2.chest.z + 0.10),
+      new THREE.Vector3(defLm.shoulderR.x - 0.28, defLm.shoulderR.y + 0.22, defLm.shoulderR.z + 0.24),
+    );
+    solveLimbIK(
+      defender,
+      'armL',
+      new THREE.Vector3(atkLm2.shoulderL.x, atkLm2.shoulderL.y + 0.08, defLm.chest.z + 0.08),
+      new THREE.Vector3(defLm.shoulderL.x + 0.28, defLm.shoulderL.y + 0.18, defLm.chest.z + 0.18),
+    );
+    attacker.clampToMat(0.002);
   },
   computePadLayout(defLm) {
     return [
@@ -283,7 +356,7 @@ export const sideControlPinScenario: ScenarioConfig = {
         hipFlexR: lerp(54, 106, ease),
         kneeFlexR: lerp(86, 114, ease),
       },
-      attackerOffsetDelta: { x: -0.28 * ease, y: 0.16 * ease },
+      attackerOffsetDelta: { x: -0.28 * ease, y: 0.14 * ease },
       defenderOffsetDelta: { x: 0.14 * ease },
       escaped: true,
     };
@@ -296,8 +369,9 @@ export const mountPinScenario: ScenarioConfig = {
   phaseBadge: '压',
   name: '骑乘压制',
   shortLabel: '压·骑乘压制',
-  subtitle: '骑乘从低到高：双膝夹肋封腋 + 宽手撑地基面 vs 起桥翻滚 (Upa) 逃脱',
+  subtitle: '骑乘从低到高：按双方体型动态贴合胸腹 · 双膝着地夹肋（消除黑缝与穿模）',
   metricMode: 'pin',
+  collisionMode: 'top_pin',
   targetAnatomy: 'core_hip',
   defaultShowAttacker: true,
   transitions: [
@@ -317,7 +391,7 @@ export const mountPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '低骑在髋',
       rightHint: '高骑进腋窝',
-      description: '低骑容易被起桥掀翻；一旦爬升到腋窝上方（高骑），下位者起桥完全失灵！',
+      description: '低骑容易被起桥掀翻；一旦爬升到腋窝上方（高骑），下位者起桥大幅失效！',
       formatValue: (v) => (v < 35 ? `低骑 ${Math.round(v)}%` : v < 72 ? `中骑 ${Math.round(v)}%` : `高骑 ${Math.round(v)}%`),
     },
     {
@@ -330,7 +404,7 @@ export const mountPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '双膝敞开',
       rightHint: '夹紧肋骨',
-      description: '膝盖夹紧并沉下髋部重心，才能剥夺对方转动骨盆的空间。',
+      description: '膝盖贴紧双方体型外缘并沉下髋部重心，剥夺骨盆转动空间。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
     {
@@ -343,7 +417,7 @@ export const mountPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '对方肘贴肋',
       rightHint: '手肘被撬过肩',
-      description: '把下位者的手肘撬离身体，既剥夺肘膝逃脱，又直接暴露十字固与美式肩锁。',
+      description: '把下位者的手肘撬离身体沿垫面上滑，既剥夺肘膝逃脱，又暴露十字固与肩锁。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
     {
@@ -356,7 +430,7 @@ export const mountPinScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '平躺放松',
       rightHint: '全力起桥',
-      description: '下位者挺髋起桥配合肘膝逃脱（Upa / Elbow-Knee Escape）。',
+      description: '下位者挺髋起桥配合肘膝逃脱（体重差越大效果差异越显著）。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
   ],
@@ -416,16 +490,16 @@ export const mountPinScenario: ScenarioConfig = {
   defaultTightnessForSeal: 88,
   sealOverrides: { mountHeight: 86, armWalk: 78, upaResist: 20 },
   escapeSafetyNote: '骑乘起桥逃脱需先封住同侧手腕再起桥，避免双手直伸给对方十字固。',
-  escapeOpenDesc: '去掉「宽手撑地基面」或处于低骑：下位者一记挺髋起桥（Upa）即可把上面人掀翻！',
+  escapeOpenDesc: '去掉「宽手撑地基面」或处于低骑/轻对重：下位者一记起桥（Upa）即可掀翻！',
   escapeBlockedDesc: '高骑双膝夹腋、宽手撑基、勾腿全闭：下位者起桥无法传递到上面肩线。',
   targetStructureLabel: '下位者双髋起桥支点与腋窝空间',
   targetStructureDesc: '骑乘点越靠近腋窝，对方髋部起桥所能产生的顶翻力矩越小。',
   cameras: {
-    iso: { position: { x: -2.35, y: 1.85, z: 2.15 }, target: { x: 0.0, y: 0.34, z: -0.05 } },
-    front: { position: { x: 0.0, y: 1.12, z: 2.65 }, target: { x: 0.0, y: 0.34, z: -0.05 } },
-    side: { position: { x: -2.65, y: 0.92, z: -0.04 }, target: { x: 0.0, y: 0.32, z: -0.05 } },
+    iso: { position: { x: -2.35, y: 1.82, z: 2.15 }, target: { x: 0.0, y: 0.34, z: -0.05 } },
+    front: { position: { x: 0.0, y: 0.88, z: 2.55 }, target: { x: 0.0, y: 0.34, z: -0.05 } },
+    side: { position: { x: -2.65, y: 0.86, z: -0.04 }, target: { x: 0.0, y: 0.32, z: -0.05 } },
     top: { position: { x: 0.0, y: 3.05, z: 0.22 }, target: { x: 0.0, y: 0.26, z: 0.0 } },
-    closeup: { position: { x: -1.15, y: 1.05, z: 0.95 }, target: { x: 0.0, y: 0.40, z: -0.15 } },
+    closeup: { position: { x: -1.15, y: 0.92, z: 1.05 }, target: { x: 0.0, y: 0.36, z: -0.10 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -450,14 +524,12 @@ export const mountPinScenario: ScenarioConfig = {
       },
     });
   },
-  computeDualPose(values, enabledFulcrums) {
-    const h = (values.mountHeight ?? 74) / 100;
-    const tight = (values.tightness ?? 80) / 100;
-    const armWalk = (values.armWalk ?? 68) / 100;
-    const upa = (values.upaResist ?? 26) / 100;
-    const hasKnee = enabledFulcrums.has('knee_clamp');
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const h = clamp((values.mountHeight ?? 74) / 100, 0, 1);
+    const upa = clamp((values.upaResist ?? 26) / 100, 0, 1);
     const hasPost = enabledFulcrums.has('wide_post');
-    const hasGrape = enabledFulcrums.has('grapevine');
 
     const defender = {
       pose: createBasePose({
@@ -465,12 +537,12 @@ export const mountPinScenario: ScenarioConfig = {
         pelvisSide: upa * (hasPost ? -4 : -22),
         spineFlex: 4,
         neckFlex: 10,
-        shoulderFlexR: lerp(28, 128, armWalk),
-        shoulderAbductR: -lerp(14, 48, armWalk),
-        elbowFlexR: lerp(88, 42, armWalk),
-        shoulderFlexL: lerp(28, 92, armWalk),
-        shoulderAbductL: lerp(14, 34, armWalk),
-        elbowFlexL: 78,
+        shoulderFlexR: 34,
+        shoulderAbductR: -24,
+        elbowFlexR: 72,
+        shoulderFlexL: 34,
+        shoulderAbductL: 24,
+        elbowFlexL: 72,
         hipFlexR: 54,
         hipAbductR: -14,
         kneeFlexR: 84,
@@ -478,34 +550,120 @@ export const mountPinScenario: ScenarioConfig = {
         hipAbductL: 16,
         kneeFlexL: 86,
       }),
-      offset: { x: 0, y: upa * (hasPost && h > 0.6 ? 0.03 : 0.16), z: 0 },
+      offset: { x: 0, y: upa * (hasPost && h > 0.6 ? 0.02 : 0.14), z: 0 },
       groundMode: 'mat' as const,
     };
 
-    const rideZ = lerp(0.18, -0.22, h);
+    // 精确按双方当前躯干厚度的包络面贴合骑乘高度，彻底消灭正面大黑缝与双 125kg 穿模！
+    const defTorsoTopY = defEnv.chestHalfDepth * 2.0 + 0.01 + defender.offset.y;
+    const seatY = defTorsoTopY + atkEnv.pelvisHalfDepth * 0.80;
+    const rideZ = lerp(0.14, -0.22 * defEnv.lenScale, h);
+
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 90 + lerp(18, 48, h), // 低骑直背，高骑前趴贴胸
+        pelvisTilt: 90 + lerp(16, 42, h),
         pelvisTurn: 180,
-        spineFlex: lerp(16, 26, h),
-        shoulderFlexR: hasPost ? 72 : 24,
-        shoulderAbductR: hasPost ? -48 : -10,
-        elbowFlexR: hasPost ? 18 : 78,
-        shoulderFlexL: hasPost ? 72 : 24,
-        shoulderAbductL: hasPost ? 48 : 10,
-        elbowFlexL: hasPost ? 18 : 78,
-        hipFlexR: lerp(70, 96, hasKnee ? tight : 0.2),
-        hipAbductR: hasKnee ? -lerp(44, 30, tight) : -54,
-        kneeFlexR: hasGrape ? 104 : 72,
-        hipFlexL: lerp(70, 96, hasKnee ? tight : 0.2),
-        hipAbductL: hasKnee ? lerp(44, 30, tight) : 54,
-        kneeFlexL: hasGrape ? 104 : 72,
+        spineFlex: lerp(14, 24, h),
+        neckFlex: -12,
+        shoulderFlexR: 62,
+        shoulderAbductR: -32,
+        elbowFlexR: 28,
+        shoulderFlexL: 62,
+        shoulderAbductL: 32,
+        elbowFlexL: 28,
+        hipFlexR: 74,
+        hipAbductR: -44,
+        kneeFlexR: 92,
+        hipFlexL: 74,
+        hipAbductL: 44,
+        kneeFlexL: 92,
       }),
-      offset: { x: 0, y: lerp(0.28, 0.34, h), z: rideZ },
-      groundMode: 'manual' as const,
+      offset: { x: 0, y: seatY, z: rideZ },
+      groundMode: 'pin_contact' as const,
     };
 
     return { defender, attacker };
+  },
+  applyPostPoseIK(defender, attacker, values, enabledFulcrums, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const defLm = defender.getLandmarks();
+    const atkLm = attacker.getLandmarks();
+    const tight = clamp((values.tightness ?? 80) / 100, 0, 1);
+    const armWalk = clamp((values.armWalk ?? 68) / 100, 0, 1);
+    const hasKnee = enabledFulcrums.has('knee_clamp');
+    const hasPost = enabledFulcrums.has('wide_post');
+    const hasGrape = enabledFulcrums.has('grapevine');
+
+    // 施技者双膝外扩严格大于受技者胸宽+双方半径，并真实贴落垫面 y=0.055！
+    const kneeSpreadX = defEnv.chestHalfWidth + atkEnv.thighRadius + lerp(0.16, 0.02, hasKnee ? tight : 0.15);
+    const footZ = defLm.pelvis.z + (hasGrape ? 0.28 : 0.10);
+    const footX = hasGrape ? defEnv.pelvisHalfWidth + 0.04 : kneeSpreadX + 0.14;
+
+    solveLimbIK(
+      attacker,
+      'legR',
+      new THREE.Vector3(footX, 0.055, footZ),
+      new THREE.Vector3(kneeSpreadX, 0.12, atkLm.pelvis.z - 0.18),
+      118,
+    );
+    solveLimbIK(
+      attacker,
+      'legL',
+      new THREE.Vector3(-footX, 0.055, footZ),
+      new THREE.Vector3(-kneeSpreadX, 0.12, atkLm.pelvis.z - 0.18),
+      118,
+    );
+
+    // 施技者宽手撑地基面（双手直接落到垫面 y=0.045，移除时收至胸前防撑基）
+    const postX = defEnv.chestHalfWidth + 0.26;
+    const postZ = defLm.head.z - 0.04;
+    if (hasPost) {
+      solveLimbIK(
+        attacker,
+        'armR',
+        new THREE.Vector3(postX, 0.045, postZ),
+        new THREE.Vector3(postX + 0.18, 0.36, atkLm.shoulderR.z + 0.06),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        new THREE.Vector3(-postX, 0.045, postZ),
+        new THREE.Vector3(-postX - 0.18, 0.36, atkLm.shoulderL.z + 0.06),
+      );
+    } else {
+      solveLimbIK(
+        attacker,
+        'armR',
+        new THREE.Vector3(defEnv.chestHalfWidth * 0.55, atkLm.chest.y - 0.14, defLm.chest.z - 0.12),
+        new THREE.Vector3(postX, 0.42, atkLm.shoulderR.z),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        new THREE.Vector3(-defEnv.chestHalfWidth * 0.55, atkLm.chest.y - 0.14, defLm.chest.z - 0.12),
+        new THREE.Vector3(-postX, 0.42, atkLm.shoulderL.z),
+      );
+    }
+
+    // 受技者双臂：低撬肘时收在胸内护肋，高撬肘时沿垫面上滑越过头顶肩外，严禁穿进大腿！
+    const defHandZ = lerp(defLm.chest.z + 0.16, defLm.head.z - 0.16, armWalk);
+    const defHandX = lerp(defEnv.chestHalfWidth * 0.58, defEnv.chestHalfWidth + 0.18, armWalk);
+    const defHandY = lerp(defEnv.chestHalfDepth * 2.0 + 0.04, 0.06, armWalk);
+
+    solveLimbIK(
+      defender,
+      'armR',
+      new THREE.Vector3(-defHandX, defHandY, defHandZ),
+      new THREE.Vector3(-defEnv.chestHalfWidth - 0.14, lerp(0.14, 0.08, armWalk), defLm.shoulderR.z - 0.06),
+    );
+    solveLimbIK(
+      defender,
+      'armL',
+      new THREE.Vector3(defHandX, defHandY, defHandZ),
+      new THREE.Vector3(defEnv.chestHalfWidth + 0.14, lerp(0.14, 0.08, armWalk), defLm.shoulderL.z - 0.06),
+    );
+    attacker.clampToMat(0.002);
   },
   computePadLayout(defLm) {
     return [
@@ -557,7 +715,7 @@ export const mountPinScenario: ScenarioConfig = {
         upaResist: lerp(baseValues.upaResist ?? 26, 95, ease),
       },
       poseOverlay: { pelvisSide: lerp(0, -48, ease), pelvisTurn: lerp(0, -14, ease) },
-      attackerOffsetDelta: { x: -0.34 * ease, y: -0.06 * ease },
+      attackerOffsetDelta: { x: -0.34 * ease, y: -0.04 * ease },
       escaped: true,
     };
   },

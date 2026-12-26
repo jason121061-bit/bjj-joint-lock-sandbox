@@ -1,3 +1,5 @@
+import type { Mannequin } from '../body/Mannequin';
+
 /** 五种固定判定结果（严格按说明书第六节文案，一字不改） */
 export type VerdictCode =
   | 'no_threat'        // 尚未形成威胁
@@ -57,10 +59,39 @@ export type CameraPresetId = 'iso' | 'front' | 'side' | 'top' | 'closeup' | 'res
 
 export type FlexibilityLevel = 'tight' | 'average' | 'flexible';
 
+export type CollisionMode = 'standing' | 'top_pin' | 'guard_choke' | 'joint_lock';
+
+export type LimbName = 'armR' | 'armL' | 'legR' | 'legL';
+
 export interface Vec3Tuple {
   x: number;
   y: number;
   z: number;
+}
+
+export interface EscapeProgress {
+  t: number;
+  canEscape: boolean;
+}
+
+/** 体型包络参数（由真实体重 45–125kg 动态缩放得出） */
+export interface BodyEnvelope {
+  kg: number;
+  lenScale: number;
+  girthScale: number;
+  chestHalfDepth: number;
+  chestHalfWidth: number;
+  pelvisHalfDepth: number;
+  pelvisHalfWidth: number;
+  thighRadius: number;
+  shinRadius: number;
+  upperArmRadius: number;
+  forearmRadius: number;
+  headRadius: number;
+  upperArmLen: number;
+  forearmLen: number;
+  thighLen: number;
+  shinLen: number;
 }
 
 /** 关节角度（单位：度，仅内部运动学使用，绝不在 UI 中暴露 Pitch/Yaw/Roll） */
@@ -105,7 +136,12 @@ export interface JointAngles {
 export interface MannequinPlacement {
   pose: JointAngles;
   offset: Vec3Tuple;
-  groundMode: 'mat' | 'manual';
+  /**
+   * mat: 最低标记贴垫面 y=0.002 + offset.y
+   * manual: 按 offset.y 摆放并做防穿地钳位
+   * pin_contact: 精确贴合下方受技者表面 y=offset.y（后续 IK 将四肢压落垫面并做防穿地钳位）
+   */
+  groundMode: 'mat' | 'manual' | 'pin_contact';
 }
 
 export interface DualScenePose {
@@ -143,7 +179,6 @@ export interface PadLayoutSpec {
   labelBg: string;
   size: Vec3Tuple;
   position: Vec3Tuple;
-  /** 若设置，则渲染左右对称一对夹块（中心留空不遮挡目标关节） */
   pairSpreadX?: number;
 }
 
@@ -158,7 +193,6 @@ export interface SliderDef {
   leftHint: string;
   rightHint: string;
   description: string;
-  /** 若依赖某个支点，当支点被移除时变灰禁用并显示此原因 */
   requiresFulcrum?: string;
   disabledReason?: string;
   formatValue?: (val: number) => string;
@@ -198,21 +232,14 @@ export interface MechanicsOutput {
   damage: number;
   slackElim: number;
   fulcrumClosed: number;
-  /** 0..1 归一化关节/组织/受控净负荷（驱动韧带或血管黄→红高亮） */
   jointStress: number;
-  /** 杠杆倍率（如 2.8x） */
   leverageMultiplier: number;
-  /** 0..1 有效抵消参考 */
   defenderEffectiveResist: number;
-  /** 当前是否有支点或紧密度缺口可逃 */
   canEscape: boolean;
-  /** 可逃时的泄力百分比（例如 68） */
   escapeReliefPct: number;
   verdict: VerdictCode;
   verdictText: string;
-  /** 当前受载简短说明 */
   detailNote: string;
-  /** 局部高亮结构名称 */
   targetStructureLabel: string;
 }
 
@@ -235,6 +262,7 @@ export interface ScenarioConfig {
   metricMode: MetricMode;
   chokeSafetyNote?: string;
   targetAnatomy: TargetAnatomyKind;
+  collisionMode?: CollisionMode;
   defaultShowAttacker: boolean;
   transitions: TransitionLink[];
   sliders: SliderDef[];
@@ -242,7 +270,6 @@ export interface ScenarioConfig {
   grips: GripDef[];
   defaultGripId: string;
   defaultTightnessForSeal: number;
-  /** 塞满支点时额外要归正的滑杆数值（如拇指角度归零或收紧扭转） */
   sealOverrides?: Record<string, number>;
   escapeSafetyNote: string;
   escapeOpenDesc: string;
@@ -260,14 +287,23 @@ export interface ScenarioConfig {
     values: Record<string, number>,
     enabledFulcrums: ReadonlySet<string>,
     mechanics: MechanicsOutput,
+    body: BodyParams,
   ) => DualScenePose;
+  /** 基于实时世界地标执行双骨 IK（抓腕、扣颈、三角绞扣踝、支撑脚/膝落地等） */
+  applyPostPoseIK?: (
+    defender: Mannequin,
+    attacker: Mannequin,
+    values: Record<string, number>,
+    enabledFulcrums: ReadonlySet<string>,
+    body: BodyParams,
+    escapeProgress: EscapeProgress | null,
+  ) => void;
   computePadLayout: (
     defenderLm: WorldLandmarks,
     attackerLm: WorldLandmarks,
     sliderValues: Record<string, number>,
   ) => PadLayoutSpec[];
   escapeArrowAnchor: (defenderLm: WorldLandmarks) => Vec3Tuple;
-  /** 返回 t ∈ [0,1] 的逃脱动画帧 */
   computeEscapeFrame: (
     t: number,
     baseValues: Record<string, number>,

@@ -4,6 +4,7 @@ import type {
   BiArticularMuscleId,
   BodyParams,
   DualScenePose,
+  EscapeProgress,
   FlexibilityLevel,
   JointAngles,
   MechanicsOutput,
@@ -71,6 +72,7 @@ export interface AppState {
   dualPose: DualScenePose;
   mechanics: MechanicsOutput;
   isEscaping: boolean;
+  escapeProgress: EscapeProgress | null;
   escapeMessage: string;
   manualJointOffsets: Partial<Record<keyof JointAngles, number>>;
   selectedAdvPart: AdvancedPartId;
@@ -135,11 +137,11 @@ export class AppStore {
     const body: BodyParams = { attackerKg: 70, defenderKg: 75, flexibility: 'average' };
     const gripId = sc.defaultGripId;
     const mechanics = sc.evaluate(sliderValues, enabledFulcrums, gripId, body);
-    const dualPose = sc.computeDualPose(sliderValues, enabledFulcrums, mechanics);
+    const dualPose = sc.computeDualPose(sliderValues, enabledFulcrums, mechanics, body);
 
     this.state = {
       scenarioId: sc.id,
-      showAttacker: sc.defaultShowAttacker,
+      showAttacker: true,
       sliderValues,
       enabledFulcrums,
       gripId,
@@ -147,6 +149,7 @@ export class AppStore {
       dualPose,
       mechanics,
       isEscaping: false,
+      escapeProgress: null,
       escapeMessage: '',
       manualJointOffsets: {},
       selectedAdvPart: 'elbow_forearm',
@@ -190,7 +193,7 @@ export class AppStore {
     const nextOffsets = partial.manualJointOffsets ?? this.state.manualJointOffsets;
 
     let mechanics = sc.evaluate(nextValues, nextFulcrums, nextGrip, nextBody);
-    const baseDual = sc.computeDualPose(nextValues, nextFulcrums, mechanics);
+    const baseDual = sc.computeDualPose(nextValues, nextFulcrums, mechanics, nextBody);
 
     const defCombined = overlay?.defenderPose
       ? { ...baseDual.defender.pose, ...overlay.defenderPose }
@@ -247,8 +250,8 @@ export class AppStore {
       cancelAnimationFrame(this.escapeRafId);
       this.escapeRafId = 0;
     }
-    if (this.state.isEscaping) {
-      this.state = { ...this.state, isEscaping: false };
+    if (this.state.isEscaping || this.state.escapeProgress) {
+      this.state = { ...this.state, isEscaping: false, escapeProgress: null };
     }
   }
 
@@ -256,6 +259,7 @@ export class AppStore {
     this.cancelEscape();
     this.recompute({
       sliderValues: { ...this.state.sliderValues, [id]: value },
+      escapeProgress: null,
       escapeMessage: '',
     });
   }
@@ -265,7 +269,7 @@ export class AppStore {
     const next = new Set(this.state.enabledFulcrums);
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    this.recompute({ enabledFulcrums: next, escapeMessage: '' });
+    this.recompute({ enabledFulcrums: next, escapeProgress: null, escapeMessage: '' });
   }
 
   toggleShowAttacker(): void {
@@ -284,28 +288,29 @@ export class AppStore {
     this.recompute({
       enabledFulcrums: nextFulcrums,
       sliderValues: nextValues,
+      escapeProgress: null,
       escapeMessage: '已一键塞满全部支点并收紧核心参数，现在可再点「模拟逃脱」对比。',
     });
   }
 
   setGrip(gripId: string): void {
     this.cancelEscape();
-    this.recompute({ gripId, escapeMessage: '' });
+    this.recompute({ gripId, escapeProgress: null, escapeMessage: '' });
   }
 
   setAttackerKg(attackerKg: number): void {
     this.cancelEscape();
-    this.recompute({ body: { ...this.state.body, attackerKg } });
+    this.recompute({ body: { ...this.state.body, attackerKg }, escapeProgress: null });
   }
 
   setDefenderKg(defenderKg: number): void {
     this.cancelEscape();
-    this.recompute({ body: { ...this.state.body, defenderKg } });
+    this.recompute({ body: { ...this.state.body, defenderKg }, escapeProgress: null });
   }
 
   setFlexibility(flexibility: FlexibilityLevel): void {
     this.cancelEscape();
-    this.recompute({ body: { ...this.state.body, flexibility } });
+    this.recompute({ body: { ...this.state.body, flexibility }, escapeProgress: null });
   }
 
   setAdvancedPart(part: AdvancedPartId): void {
@@ -317,7 +322,7 @@ export class AppStore {
     this.cancelEscape();
     const sc = this.getScenario();
     const mechBase = sc.evaluate(this.state.sliderValues, this.state.enabledFulcrums, this.state.gripId, this.state.body);
-    const basePose = sc.computeDualPose(this.state.sliderValues, this.state.enabledFulcrums, mechBase).defender.pose;
+    const basePose = sc.computeDualPose(this.state.sliderValues, this.state.enabledFulcrums, mechBase, this.state.body).defender.pose;
     const baseVal = basePose[key] ?? 0;
     const nextOffsets = { ...this.state.manualJointOffsets, [key]: targetDeg - baseVal };
     this.recompute({ manualJointOffsets: nextOffsets });
@@ -354,6 +359,7 @@ export class AppStore {
       gripId: sc.defaultGripId,
       body: { ...this.state.body, flexibility: 'average' },
       manualJointOffsets: {},
+      escapeProgress: null,
       escapeMessage: '',
     });
   }
@@ -361,13 +367,14 @@ export class AppStore {
   setScenario(id: string): void {
     this.cancelEscape();
     const sc = getScenarioById(id);
+    // 保留用户当前的「双人实体 / 仅看支点」选择，不强行隐藏施技者！
     this.recompute({
       scenarioId: sc.id,
-      showAttacker: sc.defaultShowAttacker,
       sliderValues: buildDefaultValues(sc),
       enabledFulcrums: buildDefaultFulcrums(sc),
       gripId: sc.defaultGripId,
       manualJointOffsets: {},
+      escapeProgress: null,
       escapeMessage: '',
     });
   }
@@ -383,6 +390,7 @@ export class AppStore {
     this.state = {
       ...this.state,
       isEscaping: true,
+      escapeProgress: { t: 0, canEscape },
       escapeMessage: canEscape
         ? '正在模拟：有缺口，受技者正在发动逃脱/防摔动作…'
         : '正在模拟：支点已封死，受技者只能在原地小幅挣扎…',
@@ -393,7 +401,10 @@ export class AppStore {
       const t = Math.min(1, (now - startTime) / durationMs);
       const frame = sc.computeEscapeFrame(t, baseValues, canEscape);
       this.recompute(
-        { sliderValues: { ...this.state.sliderValues, ...frame.sliderOverrides } },
+        {
+          sliderValues: { ...this.state.sliderValues, ...frame.sliderOverrides },
+          escapeProgress: { t, canEscape },
+        },
         {
           defenderPose: frame.poseOverlay,
           attackerPose: frame.attackerPoseOverlay,
@@ -408,6 +419,7 @@ export class AppStore {
         this.state = {
           ...this.state,
           isEscaping: false,
+          escapeProgress: canEscape ? { t: 1, canEscape: true } : null,
           escapeMessage: canEscape
             ? '逃脱/防摔成功：核心负荷与位置优势已显著下降。'
             : '逃脱失败：三大支点/楔位闭合锁死，无法挣开，数值未降。',

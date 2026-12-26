@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { JointAngles, MannequinPlacement, WorldLandmarks } from '../model/types';
+import type { BodyEnvelope, JointAngles, LimbName, MannequinPlacement, WorldLandmarks } from '../model/types';
 
 const DEG = Math.PI / 180;
 
@@ -19,9 +19,6 @@ export interface MannequinPalette {
   subtleSeam: number;
 }
 
-/**
- * 受技者（Defender）高对比实体配色：100% 不透明
- */
 export const DEFENDER_PALETTE: MannequinPalette = {
   front: 0xf7f4ec,
   back: 0x2c3545,
@@ -38,9 +35,6 @@ export const DEFENDER_PALETTE: MannequinPalette = {
   subtleSeam: 0xd0cbc1,
 };
 
-/**
- * 施技者（Attacker）无道服战术青绿实体配色：100% 不透明，与受技者及黄→红受力高亮均鲜明区分
- */
 export const ATTACKER_PALETTE: MannequinPalette = {
   front: 0x0f766e,
   back: 0x134e4a,
@@ -57,8 +51,38 @@ export const ATTACKER_PALETTE: MannequinPalette = {
   subtleSeam: 0x99f6e4,
 };
 
-/** 向后兼容旧导出名 */
 export const SOLID_COLORS = DEFENDER_PALETTE;
+
+export function computeBodyMorph(kg: number): { lenScale: number; girthScale: number } {
+  const safeKg = Math.max(45, Math.min(125, kg));
+  const t = (safeKg - 75) / 50; // -0.6 .. +1.0
+  return {
+    lenScale: 1.0 + t * 0.09,
+    girthScale: 1.0 + t * 0.34,
+  };
+}
+
+export function getBodyEnvelope(kg: number): BodyEnvelope {
+  const { lenScale, girthScale } = computeBodyMorph(kg);
+  return {
+    kg,
+    lenScale,
+    girthScale,
+    chestHalfDepth: 0.140 * girthScale * lenScale,
+    chestHalfWidth: 0.216 * girthScale * lenScale,
+    pelvisHalfDepth: 0.127 * girthScale * lenScale,
+    pelvisHalfWidth: 0.186 * girthScale * lenScale,
+    thighRadius: 0.102 * girthScale * lenScale,
+    shinRadius: 0.076 * girthScale * lenScale,
+    upperArmRadius: 0.070 * girthScale * lenScale,
+    forearmRadius: 0.060 * girthScale * lenScale,
+    headRadius: 0.105 * (0.68 + 0.32 * girthScale) * lenScale,
+    upperArmLen: 0.285 * lenScale,
+    forearmLen: 0.260 * lenScale,
+    thighLen: 0.415 * lenScale,
+    shinLen: 0.395 * lenScale,
+  };
+}
 
 type ProfilePoint = [number, number];
 
@@ -112,6 +136,10 @@ function buildJointBall(radius: number, mat: THREE.Material): THREE.Mesh {
   return mesh;
 }
 
+/**
+ * 健壮饱满、无缝包覆进深色球铰的实体肢体段：
+ * 收窄两端 gapTop/gapBot 至 0.008–0.012m，彻底消除弯曲超过 90° 时暴露的黑色空隙缝。
+ */
 function buildSolidSegment(
   length: number,
   gapTop: number,
@@ -129,13 +157,13 @@ function buildSolidSegment(
   const span = startY - endY;
   const profile: ProfilePoint[] = [
     [endY, 0.002],
-    [endY + 0.006, botR * 0.86],
-    [endY + 0.022, botR],
+    [endY + 0.005, botR * 0.92],
+    [endY + 0.020, botR],
     [startY - span * (1 - midAt * 0.5), (midR + botR) * 0.54],
     [startY - span * midAt, midR],
     [startY - span * (midAt * 0.45), (topR + midR) * 0.54],
-    [startY - 0.022, topR],
-    [startY - 0.006, topR * 0.86],
+    [startY - 0.020, topR],
+    [startY - 0.005, topR * 0.92],
     [startY, 0.002],
   ];
   return buildLathe(profile, scaleX, scaleZ, mat, 0, Math.PI * 2, 24);
@@ -165,6 +193,16 @@ interface RigJoints {
   kneeL: THREE.Group;
   tibiaTwistL: THREE.Group;
   ankleL: THREE.Group;
+}
+
+export interface LimbChainRefs {
+  parent: THREE.Object3D;
+  upper: THREE.Group;
+  mid: THREE.Group;
+  end: THREE.Group;
+  L1: number;
+  L2: number;
+  isLeg: boolean;
 }
 
 export interface MannequinLandmarks {
@@ -227,14 +265,21 @@ export function toWorldLandmarks(lm: MannequinLandmarks): WorldLandmarks {
 }
 
 /**
- * 100% 不透明实体分段加粗 3D 人偶（支持 Defender 与 Attacker 两套配色）：
- * 站立解剖零位：+Y 向上，+Z 朝前（胸/鼻/脚尖），+X 左侧，-X 右侧。
+ * 100% 不透明实体分段加粗 3D 人偶：
+ * - 支持真实体重体型变形（45kg–125kg：身高、肩宽、躯干厚度、四肢围度联动缩放）
+ * - 关节球与肢体无缝贴合，彻底消除屈曲露黑缝
+ * - 支持双骨 IK 链查询、动态接地与防穿地钳位
  */
 export class Mannequin {
   public readonly root = new THREE.Group();
   private readonly joints: RigJoints;
   private readonly groundMarkers: THREE.Object3D[] = [];
   private readonly tmpVec = new THREE.Vector3();
+
+  private readonly girthGroupsXZ: THREE.Object3D[] = [];
+  private readonly jointBalls: THREE.Object3D[] = [];
+  private currentKg = 75;
+  private envelope: BodyEnvelope = getBodyEnvelope(75);
 
   constructor(palette: MannequinPalette = DEFENDER_PALETTE) {
     const frontMat = solidMat(palette.front, 0.48, 0.03);
@@ -255,20 +300,24 @@ export class Mannequin {
     const pelvis = new THREE.Group();
     this.root.add(pelvis);
 
+    const pelvisVis = new THREE.Group();
     const pelvisProfile: ProfilePoint[] = [
       [-0.095, 0.01],
-      [-0.080, 0.136],
-      [-0.022, 0.172],
-      [0.048, 0.166],
-      [0.098, 0.144],
+      [-0.080, 0.138],
+      [-0.022, 0.174],
+      [0.048, 0.168],
+      [0.098, 0.146],
       [0.108, 0.01],
     ];
-    pelvis.add(buildSplitTorso(pelvisProfile, 1.08, 0.74, frontMat, backMat));
+    pelvisVis.add(buildSplitTorso(pelvisProfile, 1.08, 0.74, frontMat, backMat));
+    pelvis.add(pelvisVis);
+    this.girthGroupsXZ.push(pelvisVis);
 
     for (const s of [-1, 1]) {
-      const hipSocket = buildJointBall(0.072, jointMat);
+      const hipSocket = buildJointBall(0.074, jointMat);
       hipSocket.position.set(s * 0.112, -0.028, 0);
-      pelvis.add(hipSocket);
+      pelvisVis.add(hipSocket);
+      this.jointBalls.push(hipSocket);
     }
 
     // === 2. 腰腹深黑分隔环 + 健壮胸廓 ===
@@ -276,53 +325,61 @@ export class Mannequin {
     spine.position.set(0, 0.088, 0);
     pelvis.add(spine);
 
+    const torsoVis = new THREE.Group();
+    spine.add(torsoVis);
+    this.girthGroupsXZ.push(torsoVis);
+
     const waistRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.134, 0.134, 0.056, 26).scale(1.06, 1, 0.72),
+      new THREE.CylinderGeometry(0.136, 0.136, 0.064, 26).scale(1.06, 1, 0.72),
       jointMat,
     );
     waistRing.position.set(0, 0.008, 0);
     waistRing.castShadow = true;
     waistRing.receiveShadow = true;
-    spine.add(waistRing);
+    torsoVis.add(waistRing);
 
     const torsoProfile: ProfilePoint[] = [
-      [0.032, 0.01],
-      [0.044, 0.140],
-      [0.125, 0.148],
-      [0.220, 0.176],
-      [0.318, 0.200],
-      [0.386, 0.184],
-      [0.418, 0.118],
+      [0.028, 0.01],
+      [0.040, 0.142],
+      [0.125, 0.150],
+      [0.220, 0.178],
+      [0.318, 0.202],
+      [0.386, 0.186],
+      [0.418, 0.120],
       [0.428, 0.01],
     ];
-    spine.add(buildSplitTorso(torsoProfile, 1.08, 0.70, frontMat, backMat, 24));
+    torsoVis.add(buildSplitTorso(torsoProfile, 1.08, 0.70, frontMat, backMat, 24));
 
     for (const s of [-1, 1]) {
-      const pec = buildJointBall(0.076, frontMat);
+      const pec = buildJointBall(0.078, frontMat);
       pec.scale.set(1.22, 0.72, 0.34);
       pec.position.set(s * 0.082, 0.314, 0.095);
-      spine.add(pec);
+      torsoVis.add(pec);
     }
     const sternum = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.12, 4, 8), seamMat);
     sternum.position.set(0, 0.306, 0.128);
-    spine.add(sternum);
+    torsoVis.add(sternum);
 
-    // 后背脊柱凸棱块
     for (let i = 0; i < 4; i++) {
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.054, 0.022), ridgeMat);
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.054, 0.024), ridgeMat);
       seg.position.set(0, 0.11 + i * 0.078, -0.126);
       seg.castShadow = true;
-      spine.add(seg);
+      torsoVis.add(seg);
     }
 
-    // === 3. 加粗颈柱与高辨识度雕塑头颅 ===
+    // === 3. 颈柱与高辨识度头颅 ===
     const neck = new THREE.Group();
     neck.position.set(0, 0.424, 0);
     spine.add(neck);
 
-    neck.add(buildJointBall(0.064, jointMat));
-    neck.add(buildLathe([[0.01, 0.064], [0.055, 0.058], [0.098, 0.060]], 1.0, 1.02, faceMat));
-    neck.add(buildLathe([[0.01, 0.065], [0.055, 0.059], [0.098, 0.061]], 1.0, 1.03, backMat, Math.PI / 2, Math.PI, 18));
+    const neckBall = buildJointBall(0.066, jointMat);
+    neck.add(neckBall);
+    this.jointBalls.push(neckBall);
+    const neckCyl = new THREE.Group();
+    neckCyl.add(buildLathe([[0.004, 0.066], [0.055, 0.060], [0.104, 0.062]], 1.0, 1.02, faceMat));
+    neckCyl.add(buildLathe([[0.004, 0.067], [0.055, 0.061], [0.104, 0.063]], 1.0, 1.03, backMat, Math.PI / 2, Math.PI, 18));
+    neck.add(neckCyl);
+    this.girthGroupsXZ.push(neckCyl);
 
     const head = new THREE.Group();
     head.position.set(0, 0.168, 0.012);
@@ -363,7 +420,7 @@ export class Mannequin {
     earR.position.set(-0.092, 0.002, -0.006);
     head.add(earL, earR);
 
-    // === 4. 加粗分段双臂 ===
+    // === 4. 无缝衔接双臂 ===
     const buildArm = (side: 'R' | 'L') => {
       const sgn = side === 'L' ? 1 : -1;
       const upMat = side === 'L' ? leftUpMat : rightUpMat;
@@ -373,38 +430,50 @@ export class Mannequin {
       shoulder.position.set(sgn * 0.236, 0.346, 0);
       spine.add(shoulder);
 
-      shoulder.add(buildJointBall(0.068, jointMat));
-      const deltoid = buildJointBall(0.072, upMat);
-      deltoid.scale.set(0.95, 1.10, 0.94);
-      deltoid.position.set(sgn * 0.012, -0.052, 0);
-      shoulder.add(deltoid);
+      const sBall = buildJointBall(0.070, jointMat);
+      shoulder.add(sBall);
+      this.jointBalls.push(sBall);
 
-      shoulder.add(buildSolidSegment(0.285, 0.026, 0.026, 0.064, 0.070, 0.44, 0.055, 0.96, 1.06, upMat));
+      const upperVis = new THREE.Group();
+      const deltoid = buildJointBall(0.074, upMat);
+      deltoid.scale.set(0.95, 1.12, 0.94);
+      deltoid.position.set(sgn * 0.010, -0.044, 0);
+      upperVis.add(deltoid);
+      // 收窄 gapTop/gapBot 至 0.010，消除大角度屈曲露黑缝
+      upperVis.add(buildSolidSegment(0.285, 0.010, 0.010, 0.066, 0.072, 0.44, 0.056, 0.96, 1.06, upMat));
+      shoulder.add(upperVis);
+      this.girthGroupsXZ.push(upperVis);
 
       const elbow = new THREE.Group();
       elbow.position.set(0, -0.285, 0);
       shoulder.add(elbow);
-      elbow.add(buildJointBall(0.056, jointMat));
+      const eBall = buildJointBall(0.056, jointMat);
+      elbow.add(eBall);
+      this.jointBalls.push(eBall);
 
       const forearmTwist = new THREE.Group();
       elbow.add(forearmTwist);
 
-      forearmTwist.add(buildSolidSegment(0.260, 0.024, 0.022, 0.054, 0.060, 0.32, 0.044, 0.96, 1.06, lowMat));
-
+      const foreVis = new THREE.Group();
+      foreVis.add(buildSolidSegment(0.260, 0.008, 0.008, 0.055, 0.061, 0.32, 0.046, 0.96, 1.06, lowMat));
       if (side === 'R') {
-        const rotStripe = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.210, 0.024), rotStripeMat);
-        rotStripe.position.set(0, -0.132, 0.056);
+        const rotStripe = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.214, 0.024), rotStripeMat);
+        rotStripe.position.set(0, -0.130, 0.056);
         rotStripe.castShadow = true;
-        forearmTwist.add(rotStripe);
+        foreVis.add(rotStripe);
       }
+      forearmTwist.add(foreVis);
+      this.girthGroupsXZ.push(foreVis);
 
       const wrist = new THREE.Group();
       wrist.position.set(0, -0.260, 0);
       forearmTwist.add(wrist);
-      wrist.add(buildJointBall(0.040, jointMat));
+      const wBall = buildJointBall(0.042, jointMat);
+      wrist.add(wBall);
+      this.jointBalls.push(wBall);
 
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.096, 0.084), lowMat);
-      palm.position.set(0, -0.058, 0);
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.092, 0.084), lowMat);
+      palm.position.set(0, -0.052, 0);
       palm.castShadow = true;
       palm.receiveShadow = true;
       wrist.add(palm);
@@ -412,12 +481,12 @@ export class Mannequin {
       const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.052, 6, 12), lowMat);
       fingers.rotation.x = Math.PI / 2;
       fingers.scale.set(0.96, 1.0, 1.15);
-      fingers.position.set(0, -0.114, 0);
+      fingers.position.set(0, -0.108, 0);
       fingers.castShadow = true;
       wrist.add(fingers);
 
       const thumbGroup = new THREE.Group();
-      thumbGroup.position.set(-sgn * 0.006, -0.030, 0.044);
+      thumbGroup.position.set(-sgn * 0.006, -0.028, 0.044);
       thumbGroup.rotation.x = 0.72;
       const thumbBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.038, 8, 12), side === 'R' ? rotStripeMat : lowMat);
       thumbBase.position.set(0, -0.026, 0.020);
@@ -435,7 +504,7 @@ export class Mannequin {
     const armR = buildArm('R');
     const armL = buildArm('L');
 
-    // === 5. 加粗分段双腿（含右侧胫骨前缘旋转指示条） ===
+    // === 5. 无缝衔接双腿 ===
     const buildLeg = (side: 'R' | 'L') => {
       const sgn = side === 'L' ? 1 : -1;
       const upMat = side === 'L' ? leftUpMat : rightUpMat;
@@ -445,34 +514,43 @@ export class Mannequin {
       hip.position.set(sgn * 0.112, -0.028, 0);
       pelvis.add(hip);
 
-      hip.add(buildSolidSegment(0.415, 0.034, 0.032, 0.096, 0.102, 0.36, 0.072, 0.96, 1.07, upMat));
+      const thighVis = new THREE.Group();
+      thighVis.add(buildSolidSegment(0.415, 0.012, 0.012, 0.098, 0.104, 0.36, 0.074, 0.96, 1.07, upMat));
+      hip.add(thighVis);
+      this.girthGroupsXZ.push(thighVis);
 
       const knee = new THREE.Group();
       knee.position.set(0, -0.415, 0);
       hip.add(knee);
-      knee.add(buildJointBall(0.068, jointMat));
+      const kBall = buildJointBall(0.070, jointMat);
+      knee.add(kBall);
+      this.jointBalls.push(kBall);
 
       const tibiaTwist = new THREE.Group();
       knee.add(tibiaTwist);
 
-      tibiaTwist.add(buildSolidSegment(0.395, 0.028, 0.024, 0.068, 0.076, 0.28, 0.050, 0.94, 1.08, lowMat));
-      const calfBelly = buildJointBall(0.064, lowMat);
+      const shinVis = new THREE.Group();
+      shinVis.add(buildSolidSegment(0.395, 0.010, 0.010, 0.070, 0.078, 0.28, 0.052, 0.94, 1.08, lowMat));
+      const calfBelly = buildJointBall(0.065, lowMat);
       calfBelly.scale.set(0.88, 1.62, 0.98);
       calfBelly.position.set(0, -0.132, -0.026);
-      tibiaTwist.add(calfBelly);
+      shinVis.add(calfBelly);
 
-      // 右小腿胫骨前棱旋转指示条（足跟勾外旋角度肉眼一眼分明！）
       if (side === 'R') {
         const shinStripe = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.285, 0.022), rotStripeMat);
         shinStripe.position.set(0, -0.20, 0.062);
         shinStripe.castShadow = true;
-        tibiaTwist.add(shinStripe);
+        shinVis.add(shinStripe);
       }
+      tibiaTwist.add(shinVis);
+      this.girthGroupsXZ.push(shinVis);
 
       const ankle = new THREE.Group();
       ankle.position.set(0, -0.395, 0);
       tibiaTwist.add(ankle);
-      ankle.add(buildJointBall(0.048, jointMat));
+      const aBall = buildJointBall(0.049, jointMat);
+      ankle.add(aBall);
+      this.jointBalls.push(aBall);
 
       const heelBlock = new THREE.Mesh(new THREE.SphereGeometry(0.046, 18, 14), heelMat);
       heelBlock.scale.set(0.94, 0.88, 1.32);
@@ -553,8 +631,8 @@ export class Mannequin {
     addMarker(head, 0, 0.02, 0.112);
     addMarker(armR.elbow, 0, -0.02, -0.056);
     addMarker(armL.elbow, 0, -0.02, -0.056);
-    addMarker(armR.wrist, 0, -0.08, 0);
-    addMarker(armL.wrist, 0, -0.08, 0);
+    addMarker(armR.wrist, 0, -0.075, 0);
+    addMarker(armL.wrist, 0, -0.075, 0);
     addMarker(legR.knee, 0, -0.02, 0.072);
     addMarker(legL.knee, 0, -0.02, 0.072);
     addMarker(legR.knee, 0, -0.14, -0.088);
@@ -563,6 +641,87 @@ export class Mannequin {
     addMarker(legR.ankle, 0, -0.060, 0.145);
     addMarker(legL.ankle, 0, -0.068, -0.052);
     addMarker(legL.ankle, 0, -0.060, 0.145);
+  }
+
+  /** 根据真实体重缩放身高、肩宽、髋宽、躯干厚度和四肢围度（绝无装饰性假滑杆） */
+  setBodyWeight(kg: number): void {
+    const safe = Math.max(45, Math.min(125, kg));
+    if (Math.abs(safe - this.currentKg) < 0.05) return;
+    this.currentKg = safe;
+    this.envelope = getBodyEnvelope(safe);
+    const { lenScale, girthScale } = this.envelope;
+
+    // 统一缩放 root 保持子骨骼旋转零畸变
+    this.root.scale.setScalar(lenScale);
+
+    // 躯干与各肢体围度独立在局部 XZ 轴加粗/收瘦
+    for (const g of this.girthGroupsXZ) {
+      g.scale.set(girthScale, 1, girthScale);
+    }
+
+    // 肩宽与髋宽随体型同步拓宽（保证重磅选手肩膀真正变宽）
+    const wScale = 0.45 + 0.55 * girthScale;
+    this.joints.shoulderR.position.x = -0.236 * wScale;
+    this.joints.shoulderL.position.x = 0.236 * wScale;
+    this.joints.hipR.position.x = -0.112 * wScale;
+    this.joints.hipL.position.x = 0.112 * wScale;
+
+    // 球铰略随围度缩放，保持包裹利落
+    const jScale = 0.78 + 0.22 * girthScale;
+    for (const b of this.jointBalls) {
+      b.scale.setScalar(jScale);
+    }
+    this.root.updateMatrixWorld(true);
+  }
+
+  getEnvelope(): BodyEnvelope {
+    return this.envelope;
+  }
+
+  getLimbChain(limb: LimbName): LimbChainRefs {
+    const e = this.envelope;
+    switch (limb) {
+      case 'armR':
+        return {
+          parent: this.joints.spine,
+          upper: this.joints.shoulderR,
+          mid: this.joints.elbowR,
+          end: this.joints.wristR,
+          L1: e.upperArmLen,
+          L2: e.forearmLen,
+          isLeg: false,
+        };
+      case 'armL':
+        return {
+          parent: this.joints.spine,
+          upper: this.joints.shoulderL,
+          mid: this.joints.elbowL,
+          end: this.joints.wristL,
+          L1: e.upperArmLen,
+          L2: e.forearmLen,
+          isLeg: false,
+        };
+      case 'legR':
+        return {
+          parent: this.joints.pelvis,
+          upper: this.joints.hipR,
+          mid: this.joints.kneeR,
+          end: this.joints.ankleR,
+          L1: e.thighLen,
+          L2: e.shinLen,
+          isLeg: true,
+        };
+      case 'legL':
+        return {
+          parent: this.joints.pelvis,
+          upper: this.joints.hipL,
+          mid: this.joints.kneeL,
+          end: this.joints.ankleL,
+          L1: e.thighLen,
+          L2: e.shinLen,
+          isLeg: true,
+        };
+    }
   }
 
   applyPose(p: JointAngles): void {
@@ -576,6 +735,7 @@ export class Mannequin {
   applyPlacement(placement: MannequinPlacement): void {
     const p = placement.pose;
     const j = this.joints;
+    const invLen = 1 / this.envelope.lenScale;
 
     this.root.position.set(placement.offset.x, 0, placement.offset.z);
     j.pelvis.position.set(0, 0, 0);
@@ -584,7 +744,6 @@ export class Mannequin {
     j.spine.rotation.set(p.spineFlex * DEG, (p.spineTurn ?? 0) * DEG, 0, 'YXZ');
     j.neck.rotation.set(p.neckFlex * DEG, (p.neckTurn ?? 0) * DEG, 0, 'YXZ');
 
-    // 使用 XZY 顺序，确保肩与髋的轴向旋拧在屈曲 90° 时依然绕长骨自身轴转动无万向锁！
     j.shoulderR.rotation.set(-p.shoulderFlexR * DEG, p.shoulderTwistR * DEG, p.shoulderAbductR * DEG, 'XZY');
     j.elbowR.rotation.set(-p.elbowFlexR * DEG, 0, 0);
     j.forearmTwistR.rotation.set(0, -p.forearmTwistR * DEG, 0);
@@ -597,7 +756,6 @@ export class Mannequin {
 
     j.hipR.rotation.set(-p.hipFlexR * DEG, p.hipTwistR * DEG, p.hipAbductR * DEG, 'XZY');
     j.kneeR.rotation.set(p.kneeFlexR * DEG, 0, 0);
-    // 右小腿正值 => 外旋（脚尖朝 -X 外翻、脚跟朝 +X 内收）
     j.tibiaTwistR.rotation.set(0, -p.tibiaTwistR * DEG, 0);
     j.ankleR.rotation.set(p.ankleFlexR * DEG, 0, 0);
 
@@ -607,29 +765,47 @@ export class Mannequin {
     j.ankleL.rotation.set(p.ankleFlexL * DEG, 0, 0);
 
     this.root.updateMatrixWorld(true);
+
+    if (placement.groundMode === 'mat') {
+      const minY = this.getMinGroundY();
+      if (Number.isFinite(minY)) {
+        j.pelvis.position.y = (0.002 - minY + placement.offset.y) * invLen;
+      }
+      this.root.updateMatrixWorld(true);
+    } else if (placement.groundMode === 'pin_contact') {
+      // offset.y 为世界坐标目标骨盆高度，后续交由 IK 落脚并用 clampToMat 防穿地
+      j.pelvis.position.y = placement.offset.y * invLen;
+      this.root.updateMatrixWorld(true);
+    } else {
+      j.pelvis.position.y = placement.offset.y * invLen;
+      this.root.updateMatrixWorld(true);
+      this.clampToMat(0.002);
+    }
+  }
+
+  translateWorld(dx: number, dy: number, dz: number): void {
+    this.root.position.x += dx;
+    this.root.position.z += dz;
+    this.joints.pelvis.position.y += dy / this.envelope.lenScale;
+    this.root.updateMatrixWorld(true);
+  }
+
+  getMinGroundY(): number {
+    this.root.updateMatrixWorld(true);
     let minY = Infinity;
     for (const marker of this.groundMarkers) {
       marker.getWorldPosition(this.tmpVec);
       if (this.tmpVec.y < minY) minY = this.tmpVec.y;
     }
+    return minY;
+  }
 
-    if (placement.groundMode === 'mat') {
-      if (Number.isFinite(minY)) {
-        j.pelvis.position.y = 0.002 - minY + placement.offset.y;
-      }
-    } else {
-      j.pelvis.position.y = placement.offset.y;
+  clampToMat(minAllowedY = 0.002): void {
+    const minY = this.getMinGroundY();
+    if (Number.isFinite(minY) && minY < minAllowedY) {
+      this.joints.pelvis.position.y += (minAllowedY - minY) / this.envelope.lenScale;
       this.root.updateMatrixWorld(true);
-      let adjMinY = Infinity;
-      for (const marker of this.groundMarkers) {
-        marker.getWorldPosition(this.tmpVec);
-        if (this.tmpVec.y < adjMinY) adjMinY = this.tmpVec.y;
-      }
-      if (Number.isFinite(adjMinY) && adjMinY < 0.002) {
-        j.pelvis.position.y += 0.002 - adjMinY;
-      }
     }
-    this.root.updateMatrixWorld(true);
   }
 
   getLandmarks(): MannequinLandmarks {
@@ -652,9 +828,11 @@ export class Mannequin {
       return d.lengthSq() > 1e-6 ? d.normalize() : new THREE.Vector3(0, 1, 0);
     };
 
+    const upChestOffset = new THREE.Vector3(0, 0.24, 0).applyQuaternion(wq(this.joints.spine)).multiplyScalar(this.envelope.lenScale);
+
     return {
       pelvis: wp(this.joints.pelvis),
-      chest: wp(this.joints.spine).add(new THREE.Vector3(0, 0.08, 0)),
+      chest: wp(this.joints.spine).add(upChestOffset),
       neck: wp(this.joints.neck),
       head: wp(this.joints.head),
       shoulderR,

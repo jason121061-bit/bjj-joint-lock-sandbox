@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { AnatomyOverlay } from '../body/AnatomyOverlay';
 import { ATTACKER_PALETTE, DEFENDER_PALETTE, Mannequin, toWorldLandmarks } from '../body/Mannequin';
+import { resolveDualCollisions } from '../model/collision';
 import type {
   AnatomyLayerState,
   BiArticularMuscleId,
+  BodyParams,
   CameraPresetConfig,
   DualScenePose,
+  EscapeProgress,
   MechanicsOutput,
   ScenarioConfig,
 } from '../model/types';
@@ -39,7 +42,8 @@ function createFloorLabelMesh(text: string, color: string): THREE.Mesh {
 /**
  * Three.js 双实体高对比舞台：
  * - defender：象牙白/石板灰 + 蓝左/钢灰右（受技者）
- * - attacker：战术青绿无道服实体人偶（施技者，可通过双人/支点一键显隐）
+ * - attacker：战术青绿无道服实体人偶（施技者，全部 11 招默认开启）
+ * - 完整解算链：体型缩放 -> 初定位 -> 双骨 IK -> 胶囊体碰撞分离 -> 垫面钳位
  */
 export class Stage3D {
   public readonly defender = new Mannequin(DEFENDER_PALETTE);
@@ -188,13 +192,41 @@ export class Stage3D {
     enabledFulcrums: ReadonlySet<string>,
     sliderValues: Record<string, number>,
     mech: MechanicsOutput,
+    body: BodyParams,
     showAttacker: boolean,
     layers: AnatomyLayerState,
     focusedMuscle: BiArticularMuscleId | null,
+    escapeProgress: EscapeProgress | null,
   ): void {
+    // 1. 真实体重体型变形
+    this.defender.setBodyWeight(body.defenderKg);
+    this.attacker.setBodyWeight(body.attackerKg);
+
+    // 2. 初定位
     this.defender.applyPlacement(dualPose.defender);
     this.attacker.applyPlacement(dualPose.attacker);
     this.attacker.root.visible = showAttacker;
+
+    // 3. 实时双骨 IK（抓腕、扣颈、4字三角锁、支撑脚/膝落地）
+    if (sc.applyPostPoseIK) {
+      sc.applyPostPoseIK(
+        this.defender,
+        this.attacker,
+        sliderValues,
+        enabledFulcrums,
+        body,
+        escapeProgress,
+      );
+    }
+
+    // 4. 胶囊体迭代碰撞分离（防双 125kg 互穿及手臂穿大腿）
+    if (showAttacker) {
+      resolveDualCollisions(this.defender, this.attacker, sc.collisionMode ?? 'joint_lock');
+    }
+
+    // 5. 最终垫面防穿透钳位
+    this.defender.clampToMat(0.002);
+    this.attacker.clampToMat(0.002);
 
     const defLm = this.defender.getLandmarks();
     const atkLm = this.attacker.getLandmarks();

@@ -30,6 +30,29 @@ function sumFulcrums(fulcrums: FulcrumDef[], enabled: ReadonlySet<string>): numb
   return clamp(total, 0, 100);
 }
 
+/**
+ * 真实体重与力量差物理系数（使用对数体重比，告别几乎不动的装饰性滑杆）：
+ * - 64kg vs 125kg: logDiff ≈ -0.97 => 施压乘数 ~0.57x，对手反抗乘数 ~1.50x
+ * - 70kg vs 75kg:  logDiff ≈ -0.10 => 接近基准 ~0.96x / 1.05x
+ * - 125kg vs 64kg: logDiff ≈ +0.97 => 施压乘数 ~1.43x，对手反抗乘数 ~0.52x
+ * - 125kg vs 125kg: 绝对重量略增压迫感 (+0.35)，但对手抵抗同等强力
+ */
+export function computeWeightEffects(attackerKg: number, defenderKg: number) {
+  const atk = clamp(attackerKg, 45, 125);
+  const def = clamp(defenderKg, 45, 125);
+  const ratio = clamp(atk / def, 0.36, 2.78);
+  const logDiff = Math.log2(ratio);
+  return {
+    ratio,
+    logDiff,
+    weightDriveMult: clamp(1.0 + logDiff * 0.44, 0.52, 1.52),
+    defResistMult: clamp(1.0 - logDiff * 0.52, 0.52, 1.68),
+    jointWeightFactor: clamp(0.76 + (1.0 + logDiff * 0.24) * 0.24, 0.72, 1.30),
+    jointDefResistMult: clamp(Math.pow(def / atk, 0.75), 0.55, 1.95),
+    heavyMassBonus: clamp(((atk - 75) / 50) * 0.35, -0.20, 0.35),
+  };
+}
+
 export interface ArmbarEvalInput {
   values: Record<string, number>;
   enabledFulcrums: ReadonlySet<string>;
@@ -38,18 +61,17 @@ export interface ArmbarEvalInput {
   body: BodyParams;
 }
 
-/**
- * 纯函数力学计算引擎（十字固，严格遵守说明书第 6 节计算顺序）
- */
+/** 十字固纯函数力学引擎 */
 export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput {
   const { values, enabledFulcrums, fulcrums, grip, body } = input;
 
-  const straighten = clamp(values.straighten ?? 82, 0, 100);
+  const straighten = clamp(values.straighten ?? 62, 0, 100);
   const thumbDeg = clamp(values.thumbDeg ?? 0, -90, 90);
   const bendResist = clamp(values.bendResist ?? 20, 0, 100);
-  const hipPush = clamp(values.hipPush ?? 65, 0, 100);
-  const tightness = clamp(values.tightness ?? 80, 0, 100);
+  const hipPush = clamp(values.hipPush ?? 54, 0, 100);
+  const tightness = clamp(values.tightness ?? 78, 0, 100);
 
+  const w = computeWeightEffects(body.attackerKg, body.defenderKg);
   const fulcrumClosed = sumFulcrums(fulcrums, enabledFulcrums);
   const hasHip = enabledFulcrums.has('hip_wedge');
   const hasKnees = enabledFulcrums.has('knees_pinch');
@@ -57,7 +79,6 @@ export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput
 
   const slackElim = clamp(tightness * 0.6 + fulcrumClosed * 0.4, 0, 100);
 
-  const weightRatio = clamp(body.attackerKg / Math.max(40, body.defenderKg), 0.55, 1.65);
   const leverageMultiplier = Number(
     clamp(
       2.45 * grip.leverRatio * (0.45 + 0.55 * (hasHip ? 1 : 0.35)) * (0.72 + 0.28 * (slackElim / 100)),
@@ -71,7 +92,6 @@ export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput
   const activeHipPush = hasHip ? hipPush / 100 : 0;
   const rawDrive = clamp((straighten / 100) * 0.72 + activeHipPush * 0.48, 0, 1.25);
 
-  const weightFactor = 0.78 + 0.22 * weightRatio;
   const slackFactor = 0.24 + 0.86 * (slackElim / 100);
 
   let leakLoss = 0;
@@ -82,15 +102,14 @@ export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput
   leakLoss = clamp(leakLoss, 0, 0.82);
 
   const elbowMuscleLeverage = clamp(1 - (straighten - 15) / 80, 0.08, 1.0);
-  const defenderWeightFactor = clamp(body.defenderKg / Math.max(40, body.attackerKg), 0.65, 1.65);
   const defenderEffectiveResist = clamp(
-    (bendResist / 100) * elbowMuscleLeverage * defenderWeightFactor * 0.46 * (1.2 - grip.escapeResist * 0.35),
+    (bendResist / 100) * elbowMuscleLeverage * w.jointDefResistMult * 0.42 * (1.2 - grip.escapeResist * 0.35),
     0,
-    0.72,
+    0.76,
   );
 
-  const effectiveLoad = rawDrive * grip.gripFactor * weightFactor * slackFactor * thumbAlign;
-  const jointStress = clamp(effectiveLoad * (1 - leakLoss) - defenderEffectiveResist * 0.65, 0, 1.0);
+  const effectiveLoad = rawDrive * grip.gripFactor * w.jointWeightFactor * slackFactor * thumbAlign;
+  const jointStress = clamp(effectiveLoad * (1 - leakLoss) - defenderEffectiveResist * 0.68, 0, 1.0);
 
   const pain = clamp(Math.pow(jointStress, 0.74) * 10.6, 0, 10);
   const onset = FLEX_DAMAGE_ONSET[body.flexibility];
@@ -100,7 +119,8 @@ export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput
       : 2.2 + Math.pow((jointStress - onset) / (1 - onset), 1.12) * 7.8;
   const damage = clamp(damageRaw, 0, 10);
 
-  const canEscape = !hasHip || fulcrumClosed < 95 || tightness < 55 || Math.abs(thumbDeg) >= 52;
+  const canEscape =
+    !hasHip || fulcrumClosed < 95 || tightness < 55 || Math.abs(thumbDeg) >= 52 || (w.logDiff < -0.55 && tightness < 84);
   let escapeReliefPct = 0;
   if (canEscape) {
     escapeReliefPct = Math.round(
@@ -109,7 +129,8 @@ export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput
           (!hasKnees ? 22 : 0) +
           (!hasLegChest ? 24 : 0) +
           (tightness < 55 ? (55 - tightness) * 0.7 : 0) +
-          (Math.abs(thumbDeg) >= 52 ? 26 : 0),
+          (Math.abs(thumbDeg) >= 52 ? 26 : 0) +
+          (w.logDiff < -0.55 ? 20 : 0),
         18,
         92,
       ),
@@ -127,15 +148,11 @@ export function evaluateArmbarMechanics(input: ArmbarEvalInput): MechanicsOutput
     detailNote = '支点闭合且痛感强烈，继续加压将伤及肘部韧带，应立刻收力。';
   } else if (canEscape && (straighten >= 25 || hipPush >= 25)) {
     verdict = 'gap_escapable';
-    if (!hasHip) {
-      detailNote = '缺少“髋顶肘后”核心支点，肘尖无支撑，可转拇指翻身抽手逃脱。';
-    } else if (Math.abs(thumbDeg) >= 52) {
-      detailNote = '拇指偏离朝天角度过大，受力打不到肘窝正中，容易被顺势翻滚卸力。';
-    } else if (tightness < 55) {
-      detailNote = '控制紧密度偏低、余量过大，对方有机会屈肘抱手或翻身。';
-    } else {
-      detailNote = '支点未完全闭合（膝夹或压胸缺失），对方仍有逃脱空间。';
-    }
+    if (!hasHip) detailNote = '缺少“髋顶肘后”核心支点，肘尖无支撑，可转拇指翻身抽手逃脱。';
+    else if (w.logDiff < -0.55) detailNote = '体重劣势明显（对方力量更强），必须把控制紧密度拉至 85% 以上才能靠杠杆封死。';
+    else if (Math.abs(thumbDeg) >= 52) detailNote = '拇指偏离朝天角度过大，受力打不到肘窝正中，容易被顺势翻滚卸力。';
+    else if (tightness < 55) detailNote = '控制紧密度偏低、余量过大，对方有机会屈肘抱手或翻身。';
+    else detailNote = '支点未完全闭合（膝夹或压胸缺失），对方仍有逃脱空间。';
   } else if (jointStress < 0.24) {
     verdict = 'no_threat';
     detailNote =
@@ -170,11 +187,11 @@ export interface PainFirstJointInput {
   keyFulcrumId: string;
   grip: GripDef;
   body: BodyParams;
-  tightness: number; // 0..100
-  primaryDrive: number; // 0..100
-  secondaryDrive: number; // 0..100
-  resist: number; // 0..100
-  resistLeverage: number; // 0..1 (e.g. bends lower => higher)
+  tightness: number;
+  primaryDrive: number;
+  secondaryDrive: number;
+  resist: number;
+  resistLeverage: number;
   baseLever: number;
   targetStructureLabel: string;
   notes: {
@@ -187,17 +204,13 @@ export interface PainFirstJointInput {
   };
 }
 
-/**
- * 曲线类型 1：痛感先到关节锁通用纯函数（美式肩锁、木村锁、膝十字固）
- */
+/** 曲线类型 1：痛感先到关节锁（美式肩锁、木村锁、膝十字固） */
 export function evaluatePainFirstJointLock(p: PainFirstJointInput): MechanicsOutput {
+  const w = computeWeightEffects(p.body.attackerKg, p.body.defenderKg);
   const fulcrumClosed = sumFulcrums(p.fulcrums, p.enabledFulcrums);
   const hasKey = p.enabledFulcrums.has(p.keyFulcrumId);
   const tightness = clamp(p.tightness, 0, 100);
   const slackElim = clamp(tightness * 0.6 + fulcrumClosed * 0.4, 0, 100);
-
-  const weightRatio = clamp(p.body.attackerKg / Math.max(40, p.body.defenderKg), 0.55, 1.65);
-  const weightFactor = 0.78 + 0.22 * weightRatio;
   const slackFactor = 0.24 + 0.86 * (slackElim / 100);
 
   let leakLoss = 0;
@@ -208,16 +221,15 @@ export function evaluatePainFirstJointLock(p: PainFirstJointInput): MechanicsOut
   }
   leakLoss = clamp(leakLoss, 0, 0.82);
 
-  const defFactor = clamp(p.body.defenderKg / Math.max(40, p.body.attackerKg), 0.65, 1.65);
   const defenderEffectiveResist = clamp(
-    (p.resist / 100) * clamp(p.resistLeverage, 0.12, 1.0) * defFactor * 0.44 * (1.2 - p.grip.escapeResist * 0.35),
+    (p.resist / 100) * clamp(p.resistLeverage, 0.12, 1.0) * w.jointDefResistMult * 0.42 * (1.2 - p.grip.escapeResist * 0.35),
     0,
-    0.72,
+    0.76,
   );
 
   const rawDrive = clamp((p.primaryDrive / 100) * 0.68 + (p.secondaryDrive / 100) * 0.48, 0, 1.25);
-  const effectiveLoad = rawDrive * p.grip.gripFactor * weightFactor * slackFactor;
-  const jointStress = clamp(effectiveLoad * (1 - leakLoss) - defenderEffectiveResist * 0.62, 0, 1.0);
+  const effectiveLoad = rawDrive * p.grip.gripFactor * w.jointWeightFactor * slackFactor;
+  const jointStress = clamp(effectiveLoad * (1 - leakLoss) - defenderEffectiveResist * 0.66, 0, 1.0);
 
   const leverageMultiplier = Number(
     clamp(
@@ -237,11 +249,11 @@ export function evaluatePainFirstJointLock(p: PainFirstJointInput): MechanicsOut
     10,
   );
 
-  const canEscape = !hasKey || fulcrumClosed < 95 || tightness < 55;
+  const canEscape = !hasKey || fulcrumClosed < 95 || tightness < 55 || (w.logDiff < -0.55 && tightness < 84);
   const escapeReliefPct = canEscape
     ? Math.round(
         clamp(
-          (100 - fulcrumClosed) * 0.82 + (!hasKey ? 28 : 0) + (tightness < 55 ? (55 - tightness) * 0.65 : 0),
+          (100 - fulcrumClosed) * 0.82 + (!hasKey ? 28 : 0) + (tightness < 55 ? (55 - tightness) * 0.65 : 0) + (w.logDiff < -0.55 ? 18 : 0),
           20,
           92,
         ),
@@ -255,7 +267,13 @@ export function evaluatePainFirstJointLock(p: PainFirstJointInput): MechanicsOut
     detailNote = p.notes.overLimit;
   } else if (canEscape && (p.primaryDrive >= 22 || p.secondaryDrive >= 25)) {
     verdict = 'gap_escapable';
-    detailNote = !hasKey ? p.notes.keyGap : tightness < 55 ? p.notes.looseGap : p.notes.otherGap;
+    detailNote = !hasKey
+      ? p.notes.keyGap
+      : w.logDiff < -0.55
+        ? '体重劣势较大，对手可硬撑逃脱；需拉高紧密度并闭死三支点。'
+        : tightness < 55
+          ? p.notes.looseGap
+          : p.notes.otherGap;
   } else if (jointStress < 0.24) {
     verdict = 'no_threat';
     detailNote = p.notes.noThreat;
@@ -281,23 +299,21 @@ export function evaluatePainFirstJointLock(p: PainFirstJointInput): MechanicsOut
   };
 }
 
-/**
- * 曲线类型 2：静默撕裂曲线（内侧足跟勾 — 痛感偏晚，损伤已先行攀升）
- */
+/** 曲线类型 2：静默撕裂曲线（内侧足跟勾） */
 export function evaluateInsideHeelHookMechanics(input: ArmbarEvalInput): MechanicsOutput {
   const { values, enabledFulcrums, fulcrums, grip, body } = input;
-  const kneeLock = clamp(values.kneeLock ?? 84, 0, 100);
-  const heelTwist = clamp(values.heelTwist ?? 26, 0, 45);
+  const kneeLock = clamp(values.kneeLock ?? 86, 0, 100);
+  const heelTwist = clamp(values.heelTwist ?? 16, 0, 45);
   const rollEscape = clamp(values.rollEscape ?? 18, 0, 100);
-  const tightness = clamp(values.tightness ?? 82, 0, 100);
+  const tightness = clamp(values.tightness ?? 84, 0, 100);
 
+  const w = computeWeightEffects(body.attackerKg, body.defenderKg);
   const fulcrumClosed = sumFulcrums(fulcrums, enabledFulcrums);
   const hasKneeLine = enabledFulcrums.has('knee_line');
   const hasHipBlock = enabledFulcrums.has('hip_block');
   const hasHeelCup = enabledFulcrums.has('heel_cup');
 
   const slackElim = clamp(tightness * 0.48 + kneeLock * 0.24 + fulcrumClosed * 0.28, 0, 100);
-  const weightRatio = clamp(body.attackerKg / Math.max(40, body.defenderKg), 0.55, 1.65);
 
   let leakLoss = 0;
   if (!hasKneeLine) leakLoss += 0.44;
@@ -307,20 +323,18 @@ export function evaluateInsideHeelHookMechanics(input: ArmbarEvalInput): Mechani
 
   const twistNorm = heelTwist / 45;
   const lockFactor = hasKneeLine ? 0.55 + 0.45 * (kneeLock / 100) : 0.22;
-  const rollRelief = canRollHeelHook(hasKneeLine, hasHipBlock, kneeLock, tightness)
-    ? (rollEscape / 100) * 0.62
-    : (rollEscape / 100) * 0.08;
+  const canRoll = canRollHeelHook(hasKneeLine, hasHipBlock, kneeLock, tightness);
+  const rollRelief = (canRoll ? (rollEscape / 100) * 0.58 : (rollEscape / 100) * 0.10) * w.jointDefResistMult;
 
   const rawDrive = clamp(twistNorm * 1.18 * (0.45 + 0.55 * lockFactor), 0, 1.25);
-  const effectiveLoad = rawDrive * grip.gripFactor * (0.8 + 0.2 * weightRatio) * (0.3 + 0.78 * (slackElim / 100));
+  const effectiveLoad = rawDrive * grip.gripFactor * w.jointWeightFactor * (0.3 + 0.78 * (slackElim / 100));
   const jointStress = clamp(effectiveLoad * (1 - leakLoss) - rollRelief, 0, 1.0);
 
-  // 内侧足跟勾关键特征：痛感爬升迟缓，膝部韧带结构损伤先突破阈值！
   const flexShift = body.flexibility === 'tight' ? 0.07 : body.flexibility === 'flexible' ? -0.07 : 0;
   const pain = clamp(Math.pow(jointStress, 1.38) * 6.4, 0, 10);
   const damage = clamp(Math.pow(clamp(jointStress + flexShift, 0, 1), 0.86) * 11.4, 0, 10);
 
-  const canEscape = canRollHeelHook(hasKneeLine, hasHipBlock, kneeLock, tightness) || !hasHeelCup;
+  const canEscape = canRoll || !hasHeelCup;
   const escapeReliefPct = canEscape
     ? Math.round(
         clamp(
@@ -394,11 +408,11 @@ export interface ChokeEvalInput {
   keyFulcrumId: string;
   grip: GripDef;
   body: BodyParams;
-  depth: number; // 0..100
-  squeeze: number; // 0..100
-  assist: number; // 0..100 (后手压头 / 拉头)
+  depth: number;
+  squeeze: number;
+  assist: number;
   assistEnabled: boolean;
-  resist: number; // 0..100 (收下巴 / 抬头)
+  resist: number;
   targetStructureLabel: string;
   notes: {
     overLimit: string;
@@ -409,15 +423,12 @@ export interface ChokeEvalInput {
   };
 }
 
-/**
- * 曲线类型 3：血管绞技（裸绞、三角绞）
- * pain 字段映射为「血流受阻 (0..10)」，damage 字段映射为「失神风险 (0..10)」
- */
+/** 曲线类型 3：血管绞技（裸绞、三角绞） */
 export function evaluateChokeMechanics(c: ChokeEvalInput): MechanicsOutput {
+  const w = computeWeightEffects(c.body.attackerKg, c.body.defenderKg);
   const fulcrumClosed = sumFulcrums(c.fulcrums, c.enabledFulcrums);
   const hasKey = c.enabledFulcrums.has(c.keyFulcrumId);
   const slackElim = clamp(c.squeeze * 0.6 + fulcrumClosed * 0.4, 0, 100);
-  const weightRatio = clamp(c.body.attackerKg / Math.max(40, c.body.defenderKg), 0.6, 1.5);
 
   let leakLoss = 0;
   for (const f of c.fulcrums) {
@@ -428,17 +439,16 @@ export function evaluateChokeMechanics(c: ChokeEvalInput): MechanicsOutput {
   const assistFactor = c.assistEnabled ? (c.assist / 100) * 0.30 : 0;
   const rawDrive = clamp((c.depth / 100) * 0.56 + (c.squeeze / 100) * 0.44 + assistFactor, 0, 1.25);
 
-  // 收下巴/抬头抵抗在深度低时有效，一旦深度到位并夹紧就很难扛住
   const depthDefenseLoss = clamp(1 - (c.depth - 20) / 75, 0.14, 1.0);
   const defenderEffectiveResist = clamp(
-    (c.resist / 100) * depthDefenseLoss * 0.46 * (1.15 - c.grip.escapeResist * 0.32),
+    (c.resist / 100) * depthDefenseLoss * w.jointDefResistMult * 0.40 * (1.15 - c.grip.escapeResist * 0.32),
     0,
     0.72,
   );
 
   const occlusionStress = clamp(
-    rawDrive * c.grip.gripFactor * (0.88 + 0.12 * weightRatio) * (0.28 + 0.78 * (slackElim / 100)) * (1 - leakLoss) -
-      defenderEffectiveResist * 0.58,
+    rawDrive * c.grip.gripFactor * w.jointWeightFactor * (0.28 + 0.78 * (slackElim / 100)) * (1 - leakLoss) -
+      defenderEffectiveResist * 0.62,
     0,
     1.0,
   );
@@ -452,13 +462,14 @@ export function evaluateChokeMechanics(c: ChokeEvalInput): MechanicsOutput {
     10,
   );
 
-  const canEscape = !hasKey || fulcrumClosed < 92 || c.squeeze < 50 || c.depth < 42;
+  const canEscape = !hasKey || fulcrumClosed < 92 || c.squeeze < 50 || c.depth < 42 || (w.logDiff < -0.6 && c.squeeze < 80);
   const escapeReliefPct = canEscape
     ? Math.round(
         clamp(
           (100 - fulcrumClosed) * 0.78 +
             (c.squeeze < 50 ? (50 - c.squeeze) * 0.65 : 0) +
-            (c.depth < 42 ? (42 - c.depth) * 0.7 : 0),
+            (c.depth < 42 ? (42 - c.depth) * 0.7 : 0) +
+            (w.logDiff < -0.6 ? 18 : 0),
           18,
           90,
         ),
@@ -504,10 +515,10 @@ export interface ControlEvalInput {
   keyFulcrumId: string;
   grip: GripDef;
   body: BodyParams;
-  driveA: number; // 0..100
-  driveB: number; // 0..100
-  tightness: number; // 0..100
-  resist: number; // 0..100
+  driveA: number;
+  driveB: number;
+  tightness: number;
+  resist: number;
   targetStructureLabel: string;
   mode: 'wrestling' | 'pin';
   notes: {
@@ -520,13 +531,14 @@ export interface ControlEvalInput {
 }
 
 /**
- * 摔跤破衡与上位压制困人纯函数计算（pain=破衡/压迫感，damage=摔倒把握/锁困稳度）
+ * 摔跤破衡与上位压制困人力学（重标定消除提前饱和，真实放大体重与力量差）：
+ * - 骑乘压制参考：70/75kg ≈ 7.2；64/125kg ≈ 3.8（可起桥逃脱）；125/64kg ≈ 9.6（死压难逃）；125/125kg 绝对压迫感上升但稳度持平
  */
 export function evaluateControlMechanics(c: ControlEvalInput): MechanicsOutput {
+  const w = computeWeightEffects(c.body.attackerKg, c.body.defenderKg);
   const fulcrumClosed = sumFulcrums(c.fulcrums, c.enabledFulcrums);
   const hasKey = c.enabledFulcrums.has(c.keyFulcrumId);
   const slackElim = clamp(c.tightness * 0.56 + fulcrumClosed * 0.44, 0, 100);
-  const weightRatio = clamp(c.body.attackerKg / Math.max(40, c.body.defenderKg), 0.58, 1.65);
 
   let leakLoss = 0;
   for (const f of c.fulcrums) {
@@ -536,30 +548,34 @@ export function evaluateControlMechanics(c: ControlEvalInput): MechanicsOutput {
   }
   leakLoss = clamp(leakLoss, 0, 0.8);
 
-  const defFactor = clamp(c.body.defenderKg / Math.max(40, c.body.attackerKg), 0.65, 1.65);
-  const resistReduction = clamp((c.resist / 100) * defFactor * 0.42 * (1.2 - c.grip.escapeResist * 0.34), 0, 0.62);
+  const resistReduction = clamp((c.resist / 100) * w.defResistMult * 0.36 * (1.2 - c.grip.escapeResist * 0.34), 0, 0.72);
 
-  const rawDrive = clamp((c.driveA / 100) * 0.54 + (c.driveB / 100) * 0.48, 0, 1.2);
-  const controlLoad = clamp(
-    rawDrive * c.grip.gripFactor * (0.76 + 0.24 * weightRatio) * (0.3 + 0.76 * (slackElim / 100)) * (1 - leakLoss) -
-      resistReduction * (c.tightness > 72 && fulcrumClosed >= 95 ? 0.32 : 0.72),
-    0,
-    1.0,
-  );
+  // 基准值收低至 ~0.78 使 70/75kg 留出充足上升/下降动态区间，绝不再死贴 7.6->7.7！
+  const rawDrive = clamp((c.driveA / 100) * 0.44 + (c.driveB / 100) * 0.38, 0, 1.05);
+  const baseLoad =
+    rawDrive *
+      c.grip.gripFactor *
+      w.weightDriveMult *
+      (0.32 + 0.74 * (slackElim / 100)) *
+      (1 - leakLoss) -
+    resistReduction * (c.tightness > 72 && fulcrumClosed >= 95 ? 0.38 : 0.78);
 
-  // pain -> 破衡程度 / 压迫感；damage -> 摔倒把握 / 锁困稳度
-  const primary = clamp(Math.pow(controlLoad, 0.88) * 9.8, 0, 10);
-  const secondary = clamp(controlLoad * 9.5 + (fulcrumClosed >= 95 ? 0.5 : -0.6), 0, 10);
+  const controlLoad = clamp(baseLoad, 0, 1.0);
+  const primary = clamp(controlLoad * 9.5 + (c.mode === 'pin' ? w.heavyMassBonus : 0), 0, 10);
+  const secondary = clamp(controlLoad * 9.6 + (fulcrumClosed >= 95 ? 0.35 : -0.75) - (w.logDiff < -0.55 ? 0.8 : 0), 0, 10);
 
+  const weightGapOpen = w.logDiff < -0.55 && c.tightness < 86;
   const canEscape =
-    !hasKey || fulcrumClosed < 92 || c.tightness < 55 || (c.resist >= 72 && c.tightness < 70);
+    !hasKey || fulcrumClosed < 92 || c.tightness < 55 || (c.resist >= 70 && c.tightness < 72) || weightGapOpen;
+
   const escapeReliefPct = canEscape
     ? Math.round(
         clamp(
           (100 - fulcrumClosed) * 0.8 +
             (!hasKey ? 24 : 0) +
             (c.tightness < 55 ? (55 - c.tightness) * 0.6 : 0) +
-            (c.resist >= 72 && c.tightness < 70 ? 18 : 0),
+            (c.resist >= 70 && c.tightness < 72 ? 18 : 0) +
+            (weightGapOpen ? 26 : 0),
           18,
           92,
         ),
@@ -570,8 +586,11 @@ export function evaluateControlMechanics(c: ControlEvalInput): MechanicsOutput {
   let detailNote = c.notes.noThreat;
   if (canEscape && (c.driveA >= 20 || c.driveB >= 20)) {
     verdict = 'gap_escapable';
-    detailNote = !hasKey ? c.notes.keyGap : c.tightness < 55 ? c.notes.looseGap : c.notes.otherGap;
-  } else if (controlLoad < 0.26) {
+    if (!hasKey) detailNote = c.notes.keyGap;
+    else if (weightGapOpen) detailNote = '对方体重远超施技者，起桥/后抛阻力极强；需拉紧控制并随时变换角度。';
+    else if (c.tightness < 55) detailNote = c.notes.looseGap;
+    else detailNote = c.notes.otherGap;
+  } else if (controlLoad < 0.28) {
     verdict = 'no_threat';
     detailNote = c.notes.noThreat;
   } else {

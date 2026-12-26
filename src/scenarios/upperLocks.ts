@@ -1,5 +1,8 @@
+import * as THREE from 'three';
+import { getBodyEnvelope } from '../body/Mannequin';
+import { solveLimbIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
-import { evaluatePainFirstJointLock } from '../model/mechanics';
+import { clamp, evaluatePainFirstJointLock } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
 
 export const americanaScenario: ScenarioConfig = {
@@ -8,10 +11,11 @@ export const americanaScenario: ScenarioConfig = {
   phaseBadge: '锁',
   name: '美式肩锁',
   shortLabel: '锁·美式肩锁',
-  subtitle: '肩外旋锁（Paintbrush）：胸压锁肩 + 手腕钉地拖向髋部',
+  subtitle: '完整双人实体肩外旋锁：接地侧控压胸 + 钉腕垫面 + 臂下四字扣腕',
   metricMode: 'joint',
+  collisionMode: 'top_pin',
   targetAnatomy: 'shoulder_ant',
-  defaultShowAttacker: false,
+  defaultShowAttacker: true,
   transitions: [
     { targetId: 'side_control_pin', label: '返回侧控' },
     { targetId: 'mount_pin', label: '返回骑乘' },
@@ -127,11 +131,11 @@ export const americanaScenario: ScenarioConfig = {
   targetStructureLabel: '右肩前关节囊 / 肩袖外旋受拉区',
   targetStructureDesc: '肩部过度外展叠加外旋时，前囊与胸大肌止点先产生明显痛感预警。',
   cameras: {
-    iso: { position: { x: -2.28, y: 1.72, z: 2.02 }, target: { x: -0.24, y: 0.28, z: -0.20 } },
-    front: { position: { x: -0.24, y: 0.98, z: 2.38 }, target: { x: -0.24, y: 0.28, z: -0.20 } },
-    side: { position: { x: -2.55, y: 0.82, z: -0.22 }, target: { x: -0.24, y: 0.28, z: -0.20 } },
-    top: { position: { x: -0.24, y: 2.75, z: 0.16 }, target: { x: -0.24, y: 0.22, z: -0.18 } },
-    closeup: { position: { x: -1.12, y: 0.92, z: 0.65 }, target: { x: -0.32, y: 0.26, z: -0.26 } },
+    iso: { position: { x: -2.35, y: 1.72, z: 2.02 }, target: { x: -0.24, y: 0.28, z: -0.18 } },
+    front: { position: { x: -0.24, y: 0.96, z: 2.48 }, target: { x: -0.24, y: 0.28, z: -0.18 } },
+    side: { position: { x: -2.65, y: 0.74, z: -0.18 }, target: { x: -0.24, y: 0.26, z: -0.18 } },
+    top: { position: { x: -0.24, y: 2.78, z: 0.16 }, target: { x: -0.24, y: 0.22, z: -0.18 } },
+    closeup: { position: { x: -1.16, y: 0.92, z: 0.65 }, target: { x: -0.34, y: 0.24, z: -0.28 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -142,11 +146,11 @@ export const americanaScenario: ScenarioConfig = {
       keyFulcrumId: 'wrist_pin',
       grip,
       body,
-      tightness: values.tightness ?? 82,
-      primaryDrive: values.wristDrag ?? 74,
-      secondaryDrive: hasWrist ? (values.elbowLift ?? 70) : 0,
+      tightness: values.tightness ?? 78,
+      primaryDrive: values.wristDrag ?? 62,
+      secondaryDrive: hasWrist ? (values.elbowLift ?? 56) : 0,
       resist: values.beltResist ?? 22,
-      resistLeverage: 1 - (values.wristDrag ?? 74) / 115,
+      resistLeverage: 1 - (values.wristDrag ?? 62) / 115,
       baseLever: 2.5,
       targetStructureLabel: this.targetStructureLabel,
       notes: {
@@ -159,9 +163,11 @@ export const americanaScenario: ScenarioConfig = {
       },
     });
   },
-  computeDualPose(values, enabledFulcrums) {
-    const drag = (values.wristDrag ?? 74) / 100;
-    const lift = (values.elbowLift ?? 70) / 100;
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const drag = clamp((values.wristDrag ?? 62) / 100, 0, 1);
+    const lift = clamp((values.elbowLift ?? 56) / 100, 0, 1);
     const hasWrist = enabledFulcrums.has('wrist_pin');
     const hasChest = enabledFulcrums.has('chest_pin');
 
@@ -170,7 +176,6 @@ export const americanaScenario: ScenarioConfig = {
         pelvisTilt: 0,
         spineFlex: 4,
         neckFlex: 8,
-        // 右臂外展约 90°、屈肘 90°，手腕朝头顶方向，外旋拉向肩后
         shoulderFlexR: 12 + (hasWrist ? lift * 18 : 0),
         shoulderAbductR: lerp(-68, -96, drag),
         shoulderTwistR: hasWrist ? lerp(-18, -88, drag) : -12,
@@ -190,29 +195,76 @@ export const americanaScenario: ScenarioConfig = {
       groundMode: 'mat' as const,
     };
 
+    const defChestTopY = defEnv.chestHalfDepth * 2.0 + 0.02;
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 162,
+        pelvisTilt: 170,
         pelvisTurn: 90,
-        spineFlex: -10,
-        shoulderFlexR: 62,
-        shoulderAbductR: -20,
-        elbowFlexR: 84,
-        shoulderFlexL: 66,
-        shoulderAbductL: 20,
-        elbowFlexL: 86,
-        hipFlexR: 64,
-        hipAbductR: -24,
-        kneeFlexR: 92,
-        hipFlexL: 42,
-        hipAbductL: 28,
-        kneeFlexL: 58,
+        spineFlex: -6,
+        hipFlexR: 62,
+        hipAbductR: -20,
+        kneeFlexR: 96,
+        hipFlexL: 38,
+        hipAbductL: 24,
+        kneeFlexL: 62,
       }),
-      offset: { x: hasChest ? -0.40 : -0.72, y: 0.32, z: -0.08 },
-      groundMode: 'manual' as const,
+      offset: {
+        x: hasChest ? -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth * 0.45 + 0.34) : -(defEnv.chestHalfWidth + 0.62),
+        y: defChestTopY + atkEnv.chestHalfDepth * (hasChest ? 0.85 : 1.35),
+        z: -0.36,
+      },
+      groundMode: 'pin_contact' as const,
     };
 
     return { defender, attacker };
+  },
+  applyPostPoseIK(defender, attacker, _values, enabledFulcrums) {
+    const defLm = defender.getLandmarks();
+    const atkLm = attacker.getLandmarks();
+    const hasWrist = enabledFulcrums.has('wrist_pin');
+    const hasFig4 = enabledFulcrums.has('fig4_under');
+
+    // 双膝/脚尖扎实压落垫面
+    solveLimbIK(
+      attacker,
+      'legR',
+      new THREE.Vector3(atkLm.hipR.x - 0.36, 0.06, defLm.hipR.z + 0.14),
+      new THREE.Vector3(atkLm.hipR.x - 0.14, 0.14, defLm.hipR.z),
+      118,
+    );
+    solveLimbIK(
+      attacker,
+      'legL',
+      new THREE.Vector3(atkLm.hipL.x - 0.42, 0.06, defLm.chest.z - 0.34),
+      new THREE.Vector3(atkLm.hipL.x - 0.22, 0.14, defLm.chest.z - 0.24),
+      96,
+    );
+    const minY = attacker.getMinGroundY();
+    if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+
+    const atkLmG = attacker.getLandmarks();
+    // 头侧左手（pelvisTurn 90 下 L=-Z）钉压受技者右手腕在垫面
+    const wristTarget = hasWrist
+      ? defLm.wristR.clone().add(new THREE.Vector3(-0.02, 0.02, 0.0))
+      : atkLmG.chest.clone().add(new THREE.Vector3(-0.10, -0.06, -0.18));
+    solveLimbIK(
+      attacker,
+      'armL',
+      wristTarget,
+      new THREE.Vector3(defLm.elbowR.x - 0.18, 0.22, defLm.head.z - 0.16),
+    );
+
+    // 髋侧右手（pelvisTurn 90 下 R=+Z）从受技者右肘下穿过反扣左手腕形成美式 4 字闭环！
+    const atkLm2 = attacker.getLandmarks();
+    const fig4Target = hasFig4
+      ? atkLm2.wristL.clone().add(new THREE.Vector3(0.02, -0.02, 0.02))
+      : atkLmG.shoulderR.clone().add(new THREE.Vector3(0.16, -0.10, 0.14));
+    solveLimbIK(
+      attacker,
+      'armR',
+      fig4Target,
+      new THREE.Vector3(defLm.elbowR.x - 0.08, 0.06, defLm.elbowR.z + 0.16),
+    );
   },
   computePadLayout(defLm) {
     return [
@@ -253,8 +305,8 @@ export const americanaScenario: ScenarioConfig = {
     }
     return {
       sliderOverrides: {
-        wristDrag: lerp(baseValues.wristDrag ?? 74, 14, ease),
-        elbowLift: lerp(baseValues.elbowLift ?? 70, 10, ease),
+        wristDrag: lerp(baseValues.wristDrag ?? 62, 14, ease),
+        elbowLift: lerp(baseValues.elbowLift ?? 56, 10, ease),
         beltResist: lerp(baseValues.beltResist ?? 22, 92, ease),
       },
       poseOverlay: { shoulderAbductR: lerp(-90, -24, ease), shoulderTwistR: lerp(-72, 0, ease), pelvisSide: lerp(0, -26, ease) },
@@ -269,10 +321,11 @@ export const kimuraScenario: ScenarioConfig = {
   phaseBadge: '锁',
   name: '木村锁',
   shortLabel: '锁·木村锁',
-  subtitle: '肩内旋锁：四字握把腕送向后背 + 抬肘离身',
+  subtitle: '完整双人实体肩内旋锁：上位锁肩 + 四字木村握扣腕 + 推向后背',
   metricMode: 'joint',
+  collisionMode: 'top_pin',
   targetAnatomy: 'shoulder_post',
-  defaultShowAttacker: false,
+  defaultShowAttacker: true,
   transitions: [
     { targetId: 'side_control_pin', label: '返回侧控' },
     { targetId: 'armbar', label: '十字固' },
@@ -385,11 +438,11 @@ export const kimuraScenario: ScenarioConfig = {
   targetStructureLabel: '右肩后关节囊 / 内旋肌腱受拉区',
   targetStructureDesc: '肩关节向后内旋超过常人约 70° 后，后关节囊与喙突周边负荷快速上升。',
   cameras: {
-    iso: { position: { x: -2.28, y: 1.72, z: 2.04 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
-    front: { position: { x: -0.22, y: 1.02, z: 2.42 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
-    side: { position: { x: -2.55, y: 0.82, z: -0.10 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
-    top: { position: { x: -0.22, y: 2.75, z: 0.16 }, target: { x: -0.22, y: 0.24, z: -0.10 } },
-    closeup: { position: { x: -1.10, y: 0.96, z: 0.72 }, target: { x: -0.32, y: 0.32, z: -0.12 } },
+    iso: { position: { x: -2.35, y: 1.72, z: 2.08 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
+    front: { position: { x: -0.22, y: 1.00, z: 2.48 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
+    side: { position: { x: -2.65, y: 0.78, z: -0.10 }, target: { x: -0.22, y: 0.32, z: -0.10 } },
+    top: { position: { x: -0.22, y: 2.80, z: 0.16 }, target: { x: -0.22, y: 0.24, z: -0.10 } },
+    closeup: { position: { x: -1.16, y: 0.96, z: 0.72 }, target: { x: -0.32, y: 0.30, z: -0.14 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -399,11 +452,11 @@ export const kimuraScenario: ScenarioConfig = {
       keyFulcrumId: 'fig4_lock',
       grip,
       body,
-      tightness: values.tightness ?? 82,
-      primaryDrive: values.behindBack ?? 74,
-      secondaryDrive: values.elbowFlare ?? 70,
+      tightness: values.tightness ?? 78,
+      primaryDrive: values.behindBack ?? 62,
+      secondaryDrive: values.elbowFlare ?? 56,
       resist: values.beltResist ?? 22,
-      resistLeverage: 1 - (values.behindBack ?? 74) / 115,
+      resistLeverage: 1 - (values.behindBack ?? 62) / 115,
       baseLever: 2.6,
       targetStructureLabel: this.targetStructureLabel,
       notes: {
@@ -416,9 +469,11 @@ export const kimuraScenario: ScenarioConfig = {
       },
     });
   },
-  computeDualPose(values, enabledFulcrums) {
-    const back = (values.behindBack ?? 74) / 100;
-    const flare = (values.elbowFlare ?? 70) / 100;
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const back = clamp((values.behindBack ?? 62) / 100, 0, 1);
+    const flare = clamp((values.elbowFlare ?? 56) / 100, 0, 1);
     const hasSh = enabledFulcrums.has('shoulder_pin');
 
     const defender = {
@@ -429,7 +484,7 @@ export const kimuraScenario: ScenarioConfig = {
         neckFlex: 10,
         shoulderFlexR: 16,
         shoulderAbductR: lerp(-34, -84, flare),
-        shoulderTwistR: lerp(10, 86, back), // 内旋把前臂往腰后推
+        shoulderTwistR: lerp(10, 86, back),
         elbowFlexR: 92,
         forearmTwistR: -24,
         shoulderFlexL: 34,
@@ -446,27 +501,85 @@ export const kimuraScenario: ScenarioConfig = {
       groundMode: 'mat' as const,
     };
 
+    const defChestTopY = defEnv.chestHalfDepth * 2.0 + 0.02;
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 148,
+        pelvisTilt: 158,
         pelvisTurn: 90,
-        spineFlex: 12,
-        shoulderFlexR: 72,
-        elbowFlexR: 86,
-        shoulderFlexL: 72,
-        elbowFlexL: 86,
+        spineFlex: -6,
         hipFlexR: 62,
         hipAbductR: -20,
-        kneeFlexR: 92,
+        kneeFlexR: 94,
         hipFlexL: 52,
         hipAbductL: 24,
         kneeFlexL: 84,
       }),
-      offset: { x: hasSh ? -0.44 : -0.78, y: 0.24, z: -0.14 },
-      groundMode: 'manual' as const,
+      offset: {
+        x: hasSh ? -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth * 0.45 + 0.24) : -(defEnv.chestHalfWidth + 0.62),
+        y: defChestTopY + atkEnv.chestHalfDepth * (hasSh ? 0.85 : 1.3),
+        z: -0.32,
+      },
+      groundMode: 'pin_contact' as const,
     };
 
     return { defender, attacker };
+  },
+  applyPostPoseIK(defender, attacker, _values, enabledFulcrums) {
+    const defLm = defender.getLandmarks();
+    const atkLm = attacker.getLandmarks();
+    const hasFig4 = enabledFulcrums.has('fig4_lock');
+    const hasLegTorso = enabledFulcrums.has('leg_torso');
+
+    // 双膝/脚着地，腿控躯干靠近受技者肩头/腰侧
+    solveLimbIK(
+      attacker,
+      'legR',
+      new THREE.Vector3(atkLm.hipR.x - 0.34, 0.06, defLm.hipR.z + 0.08),
+      new THREE.Vector3(atkLm.hipR.x - 0.14, 0.14, defLm.hipR.z - 0.04),
+      118,
+    );
+    solveLimbIK(
+      attacker,
+      'legL',
+      hasLegTorso
+        ? new THREE.Vector3(atkLm.hipL.x - 0.32, 0.06, defLm.head.z - 0.16)
+        : new THREE.Vector3(atkLm.hipL.x - 0.52, 0.06, defLm.head.z - 0.28),
+      new THREE.Vector3(atkLm.hipL.x - 0.16, 0.16, defLm.head.z - 0.08),
+      108,
+    );
+    const minY = attacker.getMinGroundY();
+    if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+
+    const atkLmG = attacker.getLandmarks();
+    // 髋侧右手（pelvisTurn 90 下 R=+Z）直接锁握受技者右手腕，头侧左手（L=-Z）穿过右肘弯扣住右手腕成真实木村 4 字！
+    if (hasFig4) {
+      solveLimbIK(
+        attacker,
+        'armR',
+        defLm.wristR.clone().add(new THREE.Vector3(-0.02, 0.03, 0.0)),
+        new THREE.Vector3(defLm.wristR.x - 0.24, defLm.wristR.y + 0.20, defLm.wristR.z + 0.16),
+      );
+      const atkLm2 = attacker.getLandmarks();
+      solveLimbIK(
+        attacker,
+        'armL',
+        atkLm2.wristR.clone().add(new THREE.Vector3(0.0, -0.02, -0.04)),
+        new THREE.Vector3(defLm.elbowR.x - 0.14, defLm.elbowR.y + 0.10, defLm.elbowR.z - 0.16),
+      );
+    } else {
+      solveLimbIK(
+        attacker,
+        'armR',
+        atkLmG.chest.clone().add(new THREE.Vector3(0.12, -0.10, 0.12)),
+        new THREE.Vector3(atkLmG.shoulderR.x + 0.24, atkLmG.chest.y, atkLmG.shoulderR.z),
+      );
+      solveLimbIK(
+        attacker,
+        'armL',
+        atkLmG.chest.clone().add(new THREE.Vector3(-0.12, -0.10, -0.12)),
+        new THREE.Vector3(atkLmG.shoulderL.x - 0.24, atkLmG.chest.y, atkLmG.shoulderL.z),
+      );
+    }
   },
   computePadLayout(defLm) {
     return [
@@ -507,8 +620,8 @@ export const kimuraScenario: ScenarioConfig = {
     }
     return {
       sliderOverrides: {
-        behindBack: lerp(baseValues.behindBack ?? 74, 12, ease),
-        elbowFlare: lerp(baseValues.elbowFlare ?? 70, 14, ease),
+        behindBack: lerp(baseValues.behindBack ?? 62, 12, ease),
+        elbowFlare: lerp(baseValues.elbowFlare ?? 56, 14, ease),
         beltResist: lerp(baseValues.beltResist ?? 22, 94, ease),
       },
       poseOverlay: { shoulderTwistR: lerp(72, 0, ease), elbowFlexR: lerp(92, 18, ease), pelvisSide: lerp(0, -36, ease) },

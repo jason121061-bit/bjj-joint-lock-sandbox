@@ -1,5 +1,8 @@
+import * as THREE from 'three';
+import { getBodyEnvelope } from '../body/Mannequin';
+import { solveLimbIK } from '../model/ik';
 import { createBasePose, describeThumbAngle, lerp, mapArmbarSlidersToPose } from '../model/kinematics';
-import { evaluateArmbarMechanics } from '../model/mechanics';
+import { clamp, evaluateArmbarMechanics } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
 
 export const armbarScenario: ScenarioConfig = {
@@ -8,10 +11,11 @@ export const armbarScenario: ScenarioConfig = {
   phaseBadge: '锁',
   name: '十字固',
   shortLabel: '锁·十字固',
-  subtitle: '肘关节超伸锁 · 痛感先到提醒拍垫 · 支点闭环与逃脱对比',
+  subtitle: '肘关节超伸锁 · 完整双人实体（跨脸腿 + 夹臂 + 髋顶肘后 + 双手抓腕）',
   metricMode: 'joint',
+  collisionMode: 'joint_lock',
   targetAnatomy: 'elbow_ucl',
-  defaultShowAttacker: false,
+  defaultShowAttacker: true,
   transitions: [
     { targetId: 'mount_pin', label: '返回骑乘' },
     { targetId: 'triangle', label: '三角绞' },
@@ -69,7 +73,7 @@ export const armbarScenario: ScenarioConfig = {
       unit: '',
       leftHint: '不顶推 0',
       rightHint: '全力上顶 100',
-      description: '垫块从肘后向上顶起支点，放大肘超伸杠杆力。',
+      description: '垫块/髋部从肘后向上顶起支点，放大肘超伸杠杆力。',
       requiresFulcrum: 'hip_wedge',
       disabledReason: '「髋顶肘后」支点已移除，顶推力落空（点下方塞回即可恢复）',
       formatValue: (v) => `${Math.round(v)}`,
@@ -84,7 +88,7 @@ export const armbarScenario: ScenarioConfig = {
       unit: '%',
       leftHint: '松散 0%',
       rightHint: '贴紧 100%',
-      description: '双膝侧垫与腿压胸垫贴紧程度，直接决定消掉多少活动余量。',
+      description: '双膝夹臂与腿压头胸贴紧程度，直接决定消掉多少活动余量。',
       formatValue: (v) => `${Math.round(v)}%`,
     },
   ],
@@ -111,7 +115,7 @@ export const armbarScenario: ScenarioConfig = {
       shortTag: '压胸 30',
       weight: 30,
       defaultEnabled: true,
-      description: '横压胸口防对方坐起压垛，锁定上半身翻滚轴。',
+      description: '右腿横压对方头脸与胸口，防对方坐起压垛。',
     },
   ],
   grips: [
@@ -149,11 +153,11 @@ export const armbarScenario: ScenarioConfig = {
   targetStructureLabel: '右肘尺侧副韧带 (UCL) / 前关节囊',
   targetStructureDesc: '跨过肘球铰内前侧的实体发光条：黄 → 橙 → 红表示受力攀升。痛感通常先到，给足拍垫预警。',
   cameras: {
-    iso: { position: { x: -2.28, y: 1.72, z: 2.28 }, target: { x: -0.06, y: 0.36, z: 0.0 } },
-    front: { position: { x: -0.15, y: 1.05, z: 2.65 }, target: { x: -0.14, y: 0.42, z: -0.02 } },
-    side: { position: { x: -2.55, y: 0.82, z: -0.04 }, target: { x: -0.14, y: 0.42, z: -0.04 } },
-    top: { position: { x: -0.14, y: 2.85, z: 0.28 }, target: { x: -0.14, y: 0.28, z: 0.0 } },
-    closeup: { position: { x: -1.10, y: 1.02, z: 0.95 }, target: { x: -0.22, y: 0.56, z: -0.08 } },
+    iso: { position: { x: 1.75, y: 1.82, z: 2.10 }, target: { x: -0.22, y: 0.36, z: -0.34 } },
+    front: { position: { x: -0.18, y: 1.02, z: 2.65 }, target: { x: -0.18, y: 0.42, z: -0.02 } },
+    side: { position: { x: -2.65, y: 0.82, z: -0.04 }, target: { x: -0.18, y: 0.42, z: -0.04 } },
+    top: { position: { x: -0.18, y: 2.88, z: 0.28 }, target: { x: -0.18, y: 0.28, z: 0.0 } },
+    closeup: { position: { x: -1.16, y: 1.02, z: 0.95 }, target: { x: -0.22, y: 0.56, z: -0.08 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -165,11 +169,12 @@ export const armbarScenario: ScenarioConfig = {
       body,
     });
   },
-  computeDualPose(values, enabledFulcrums) {
-    const hipPush = (values.hipPush ?? 68) / 100;
-    const tighten = (values.tightness ?? 82) / 100;
+  computeDualPose(values, enabledFulcrums, _mech, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
+    const hipPush = clamp((values.hipPush ?? 54) / 100, 0, 1);
+    const tighten = clamp((values.tightness ?? 78) / 100, 0, 1);
     const hasHip = enabledFulcrums.has('hip_wedge');
-    const hasChest = enabledFulcrums.has('leg_chest');
 
     const defender = {
       pose: mapArmbarSlidersToPose(values, enabledFulcrums),
@@ -177,38 +182,77 @@ export const armbarScenario: ScenarioConfig = {
       groundMode: 'mat' as const,
     };
 
-    // 可选双人实体模式：施技者垂直坐于受技者右侧，双腿跨胸控头，髋贴肘后
+    // 施技者垂直坐于受技者右肩/腋窝旁，骨盆紧贴右肘后侧支点位置（随体型和 hip_wedge 偏移）
+    const hipX = hasHip
+      ? -(defEnv.chestHalfWidth + atkEnv.pelvisHalfDepth + lerp(0.10, 0.04, tighten))
+      : -(defEnv.chestHalfWidth + atkEnv.pelvisHalfDepth + 0.36);
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 68 - hipPush * 12,
+        pelvisTilt: 58 - hipPush * 14,
         pelvisTurn: 90,
-        spineFlex: 18,
-        shoulderFlexR: 62,
-        shoulderAbductR: -12,
-        elbowFlexR: 68,
-        shoulderFlexL: 62,
-        shoulderAbductL: 12,
-        elbowFlexL: 68,
-        hipFlexR: hasChest ? 84 : 46,
-        hipAbductR: -22,
-        kneeFlexR: 86,
-        hipFlexL: 78,
+        spineFlex: 16,
+        neckFlex: 14,
+        hipFlexR: 86,
+        hipAbductR: -18,
+        kneeFlexR: 88,
+        hipFlexL: 86,
         hipAbductL: 18,
-        kneeFlexL: 82,
+        kneeFlexL: 88,
       }),
-      offset: {
-        x: hasHip ? -0.44 - (1 - tighten) * 0.10 : -0.78,
-        y: 0,
-        z: -0.08,
-      },
+      offset: { x: hipX, y: hasHip ? hipPush * 0.04 : 0, z: -0.44 },
       groundMode: 'mat' as const,
     };
 
     return { defender, attacker };
   },
+  applyPostPoseIK(defender, attacker, values, enabledFulcrums, body) {
+    const defEnv = getBodyEnvelope(body.defenderKg);
+    const defLm = defender.getLandmarks();
+    const hasChestLeg = enabledFulcrums.has('leg_chest');
+    const hasKnees = enabledFulcrums.has('knees_pinch');
+    const tighten = clamp((values.tightness ?? 78) / 100, 0, 1);
+
+    // 远侧左腿（pelvisTurn 90 下 L=-Z 头侧）跨过受技者头脸上方贴垫（移除 leg_chest 时明显抬开）
+    const faceLegTarget = hasChestLeg
+      ? new THREE.Vector3(defLm.shoulderL.x + 0.14, 0.08, defLm.head.z + 0.02)
+      : new THREE.Vector3(defLm.shoulderR.x - 0.36, 0.14, defLm.head.z - 0.24);
+    solveLimbIK(
+      attacker,
+      'legL',
+      faceLegTarget,
+      new THREE.Vector3(defLm.shoulderR.x - 0.06, defEnv.chestHalfDepth * 2.0 + 0.32, defLm.head.z + 0.04),
+    );
+
+    // 近侧右腿（pelvisTurn 90 下 R=+Z 胸侧）横压胸腹，双膝向内收紧夹住受技者右上臂
+    const pinchOff = hasKnees ? lerp(0.05, 0.0, tighten) : 0.22;
+    solveLimbIK(
+      attacker,
+      'legR',
+      new THREE.Vector3(defLm.shoulderL.x + 0.14, 0.075, defLm.chest.z + 0.10),
+      new THREE.Vector3(defLm.shoulderR.x - 0.02, defEnv.chestHalfDepth * 2.0 + 0.28 + pinchOff, defLm.chest.z + 0.14),
+    );
+
+    // 先将腿部 IK 完成后的施技者准确压落垫面 y=0.002，再解双手抓腕 IK
+    const minY = attacker.getMinGroundY();
+    if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+
+    // 双手通过 IK 精准抓握受技者右手腕并向下施压（骨盆对齐肩线后双臂均可 0 误差触及腕部）
+    solveLimbIK(
+      attacker,
+      'armR',
+      defLm.wristR.clone().add(new THREE.Vector3(-0.02, -0.02, 0.04)),
+      new THREE.Vector3(defLm.wristR.x - 0.32, defLm.wristR.y - 0.06, defLm.wristR.z + 0.18),
+    );
+    solveLimbIK(
+      attacker,
+      'armL',
+      defLm.wristR.clone().add(new THREE.Vector3(-0.02, 0.02, -0.04)),
+      new THREE.Vector3(defLm.wristR.x - 0.32, defLm.wristR.y - 0.04, defLm.wristR.z - 0.18),
+    );
+  },
   computePadLayout(defLm, _atkLm, sv) {
-    const tightness = (sv.tightness ?? 82) / 100;
-    const hipPush = (sv.hipPush ?? 68) / 100;
+    const tightness = (sv.tightness ?? 78) / 100;
+    const hipPush = (sv.hipPush ?? 54) / 100;
     return [
       {
         id: 'hip_wedge',
@@ -261,15 +305,15 @@ export const armbarScenario: ScenarioConfig = {
         poseOverlay: {
           pelvisSide: wobble * 3.2,
           forearmTwistR: (baseValues.thumbDeg ?? 0) + wobble * 4.5,
-          elbowFlexR: lerp(88, -10, (baseValues.straighten ?? 74) / 100) + Math.abs(wobble) * 2.2,
+          elbowFlexR: lerp(88, -10, (baseValues.straighten ?? 62) / 100) + Math.abs(wobble) * 2.2,
         },
         escaped: false,
       };
     }
 
-    const startStraight = baseValues.straighten ?? 74;
+    const startStraight = baseValues.straighten ?? 62;
     const startThumb = baseValues.thumbDeg ?? 0;
-    const startPush = baseValues.hipPush ?? 68;
+    const startPush = baseValues.hipPush ?? 54;
     const thumbTarget = startThumb < 0 ? -78 : 78;
     return {
       sliderOverrides: {
