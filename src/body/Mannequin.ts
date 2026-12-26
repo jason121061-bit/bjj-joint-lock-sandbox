@@ -4,33 +4,41 @@ import type { JointAngles } from '../model/types';
 const DEG = Math.PI / 180;
 
 /**
- * 用户确认的色弱友好配色方案（绝不使用琥珀/棕黄，避免与第2阶段起右肢黄→红受力高亮撞色）：
- * - 前胸 / 腹前 / 面部正面：浅暖白 #F2EEE5
- * - 后背 / 臀背 / 后脑勺：深石板灰 #323B48
- * - 左侧肢体（左臂、左腿）：天青蓝 #3898EC
- * - 右侧肢体（右臂、右腿）：低饱和中性雾灰/银灰 #9AA3AE
- * - 关节球铰分隔：深炭灰 #1E232B
+ * 实体分段高对比配色（100% 不透明 Solid Material，绝无半透明糊团）：
+ * - 前胸 / 腹前 / 正脸：亮暖象牙白 #F7F4EC
+ * - 后背 / 臀背 / 后脑：深石板藏青灰 #2C3545（配脊柱中线凸棱）
+ * - 关节球铰分隔：加粗深曜石黑 #141820（每节肢体清楚分开）
+ * - 左侧肢体（参考侧）：宝蓝上段 #2576D2 / 亮天蓝下段 #52A7FA
+ * - 右侧肢体（受攻侧）：钢银灰上段 #8A96A6 / 亮银白下段 #C2CBD6（低饱和中性色，黄→红受力高亮极醒目）
  */
-export const MANNEQUIN_COLORS = {
-  front: 0xf2eee5,
-  back: 0x323b48,
-  leftLimb: 0x3898ec,
-  rightLimb: 0x9aa3ae,
-  joint: 0x1e232b,
-  landmarkDark: 0x262d38,
-  landmarkLight: 0xffffff,
+export const SOLID_COLORS = {
+  front: 0xf7f4ec,
+  back: 0x2c3545,
+  spineRidge: 0x455268,
+  leftUpper: 0x2576d2,
+  leftLower: 0x52a7fa,
+  rightUpper: 0x8a96a6,
+  rightLower: 0xc2cbd6,
+  joint: 0x141820,
+  thumbAccent: 0xffffff,
+  rotStripe: 0x1b2432,
+  heelDark: 0x1e2530,
+  subtleSeam: 0xd0cbc1,
 } as const;
 
-type ProfilePoint = [number, number]; // [heightY, radius]
+type ProfilePoint = [number, number];
 
-function createMat(color: number, roughness = 0.56, metalness = 0.04): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+function solidMat(color: number, roughness = 0.50, metalness = 0.05): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    transparent: false,
+    opacity: 1,
+  });
 }
 
-/**
- * 用 LatheGeometry 生成饱满雕塑轮廓（非直圆柱），并支持按前/后半弧拆分为两种材质
- */
-function buildSculptedLathe(
+function buildLathe(
   profile: ProfilePoint[],
   scaleX: number,
   scaleZ: number,
@@ -39,7 +47,7 @@ function buildSculptedLathe(
   phiLength = Math.PI * 2,
   radialSegments = 28,
 ): THREE.Mesh {
-  const pts = profile.map(([y, r]) => new THREE.Vector2(Math.max(0.0005, r), y));
+  const pts = profile.map(([y, r]) => new THREE.Vector2(Math.max(0.0008, r), y));
   const geo = new THREE.LatheGeometry(pts, radialSegments, phiStart, phiLength);
   geo.scale(scaleX, 1, scaleZ);
   geo.computeVertexNormals();
@@ -49,54 +57,32 @@ function buildSculptedLathe(
   return mesh;
 }
 
-/**
- * 生成沿 Y 轴对称的前后分色雕塑体：
- * Three.js LatheGeometry 在 phi = 0 处顶点位于 (0, y, +r) [朝向 +Z]：
- *   - 前半弧 (+Z)：phiStart = -PI/2, phiLength = PI
- *   - 后半弧 (-Z)：phiStart =  PI/2, phiLength = PI
- */
-function buildSplitFrontBackSculpt(
+function buildSplitTorso(
   profile: ProfilePoint[],
   scaleX: number,
   scaleZ: number,
   frontMat: THREE.Material,
   backMat: THREE.Material,
-  radialSegments = 20,
+  radialSegments = 22,
 ): THREE.Group {
   const g = new THREE.Group();
-  const frontMesh = buildSculptedLathe(
-    profile,
-    scaleX,
-    scaleZ,
-    frontMat,
-    -Math.PI / 2,
-    Math.PI,
-    radialSegments,
-  );
-  const backMesh = buildSculptedLathe(
-    profile,
-    scaleX,
-    scaleZ,
-    backMat,
-    Math.PI / 2,
-    Math.PI,
-    radialSegments,
-  );
-  g.add(frontMesh, backMesh);
+  g.add(buildLathe(profile, scaleX, scaleZ, frontMat, -Math.PI / 2, Math.PI, radialSegments));
+  g.add(buildLathe(profile, scaleX, scaleZ, backMat, Math.PI / 2, Math.PI, radialSegments));
   return g;
 }
 
 function buildJointBall(radius: number, mat: THREE.Material): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(radius, 22, 16);
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 24, 16), mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
 }
 
-/** 构建带肌肉饱满弧度与前后略扁解剖比例的圆润肢体段（自 y = 0 向下延伸到 y = -length） */
-function buildLimbSegment(
+/** 健壮饱满、两端利落收口进深色球铰的实体肢体段（绝非细杆火柴人） */
+function buildSolidSegment(
   length: number,
+  gapTop: number,
+  gapBot: number,
   topR: number,
   midR: number,
   midAt: number,
@@ -105,28 +91,33 @@ function buildLimbSegment(
   scaleZ: number,
   mat: THREE.Material,
 ): THREE.Mesh {
+  const startY = -gapTop;
+  const endY = -length + gapBot;
+  const span = startY - endY;
   const profile: ProfilePoint[] = [
-    [-length, 0.002],
-    [-length + botR * 0.16, botR * 0.85],
-    [-length + botR * 0.55, botR],
-    [-length * (1 - midAt * 0.55), (midR + botR) * 0.52],
-    [-length * midAt, midR],
-    [-length * (midAt * 0.45), (topR + midR) * 0.52],
-    [-topR * 0.45, topR],
-    [-topR * 0.12, topR * 0.86],
-    [0, 0.002],
+    [endY, 0.002],
+    [endY + 0.006, botR * 0.86],
+    [endY + 0.022, botR],
+    [startY - span * (1 - midAt * 0.5), (midR + botR) * 0.54],
+    [startY - span * midAt, midR],
+    [startY - span * (midAt * 0.45), (topR + midR) * 0.54],
+    [startY - 0.022, topR],
+    [startY - 0.006, topR * 0.86],
+    [startY, 0.002],
   ];
-  return buildSculptedLathe(profile, scaleX, scaleZ, mat, 0, Math.PI * 2, 24);
+  return buildLathe(profile, scaleX, scaleZ, mat, 0, Math.PI * 2, 26);
 }
 
 interface RigJoints {
   pelvis: THREE.Group;
   spine: THREE.Group;
   neck: THREE.Group;
+  head: THREE.Group;
   shoulderR: THREE.Group;
   elbowR: THREE.Group;
   forearmTwistR: THREE.Group;
   wristR: THREE.Group;
+  thumbTipR: THREE.Object3D;
   shoulderL: THREE.Group;
   elbowL: THREE.Group;
   forearmTwistL: THREE.Group;
@@ -141,9 +132,25 @@ interface RigJoints {
   ankleL: THREE.Group;
 }
 
+export interface MannequinLandmarks {
+  pelvis: THREE.Vector3;
+  chest: THREE.Vector3;
+  head: THREE.Vector3;
+  shoulderR: THREE.Vector3;
+  elbowR: THREE.Vector3;
+  wristR: THREE.Vector3;
+  thumbTipR: THREE.Vector3;
+  elbowRQuat: THREE.Quaternion;
+  upperArmMidR: THREE.Vector3;
+  shoulderRQuat: THREE.Quaternion;
+  forearmDirR: THREE.Vector3;
+  upperArmDirR: THREE.Vector3;
+  thumbDirR: THREE.Vector3;
+}
+
 /**
- * 受技者 3D 雕塑人偶：
- * 站立解剖零位：+Y 向上，+Z 为前胸/面部/脚尖朝向，+X 为受技者左侧，-X 为受技者右侧。
+ * 实体分段加粗受技者 3D 人偶：
+ * 站立解剖零位：+Y 向上，+Z 朝前（胸/鼻/脚尖），+X 左侧，-X 右侧。
  */
 export class Mannequin {
   public readonly root = new THREE.Group();
@@ -152,306 +159,277 @@ export class Mannequin {
   private readonly tmpVec = new THREE.Vector3();
 
   constructor() {
-    const frontMat = createMat(MANNEQUIN_COLORS.front, 0.54, 0.03);
-    const backMat = createMat(MANNEQUIN_COLORS.back, 0.62, 0.06);
-    const leftMat = createMat(MANNEQUIN_COLORS.leftLimb, 0.48, 0.04);
-    const rightMat = createMat(MANNEQUIN_COLORS.rightLimb, 0.50, 0.05);
-    const jointMat = createMat(MANNEQUIN_COLORS.joint, 0.44, 0.14);
-    const landmarkDarkMat = createMat(MANNEQUIN_COLORS.landmarkDark, 0.46, 0.08);
-    const landmarkLightMat = createMat(MANNEQUIN_COLORS.landmarkLight, 0.35, 0.02);
+    const frontMat = solidMat(SOLID_COLORS.front, 0.48, 0.03);
+    const backMat = solidMat(SOLID_COLORS.back, 0.56, 0.06);
+    const ridgeMat = solidMat(SOLID_COLORS.spineRidge, 0.48, 0.08);
+    const leftUpMat = solidMat(SOLID_COLORS.leftUpper, 0.46, 0.06);
+    const leftLowMat = solidMat(SOLID_COLORS.leftLower, 0.44, 0.05);
+    const rightUpMat = solidMat(SOLID_COLORS.rightUpper, 0.46, 0.08);
+    const rightLowMat = solidMat(SOLID_COLORS.rightLower, 0.42, 0.06);
+    const jointMat = solidMat(SOLID_COLORS.joint, 0.40, 0.16);
+    const thumbCapMat = solidMat(SOLID_COLORS.thumbAccent, 0.34, 0.04);
+    const rotStripeMat = solidMat(SOLID_COLORS.rotStripe, 0.38, 0.14);
+    const heelMat = solidMat(SOLID_COLORS.heelDark, 0.46, 0.10);
+    const seamMat = solidMat(SOLID_COLORS.subtleSeam, 0.58, 0.02);
 
-    // === 1. 骨盆（根关节） ===
+    // === 1. 加粗实体骨盆 ===
     const pelvis = new THREE.Group();
     this.root.add(pelvis);
 
     const pelvisProfile: ProfilePoint[] = [
-      [-0.088, 0.01],
-      [-0.072, 0.118],
-      [-0.020, 0.150],
-      [0.045, 0.145],
-      [0.095, 0.128],
-      [0.105, 0.01],
+      [-0.095, 0.01],
+      [-0.080, 0.136],
+      [-0.022, 0.172],
+      [0.048, 0.166],
+      [0.098, 0.144],
+      [0.108, 0.01],
     ];
-    pelvis.add(buildSplitFrontBackSculpt(pelvisProfile, 1.06, 0.72, frontMat, backMat));
-    // 两侧髋骨衔接装饰球铰基座
-    const hipBaseR = buildJointBall(0.058, jointMat);
-    hipBaseR.position.set(-0.098, -0.028, 0.0);
-    const hipBaseL = buildJointBall(0.058, jointMat);
-    hipBaseL.position.set(0.098, -0.028, 0.0);
-    pelvis.add(hipBaseR, hipBaseL);
+    pelvis.add(buildSplitTorso(pelvisProfile, 1.08, 0.74, frontMat, backMat));
 
-    // === 2. 腰胸脊柱 ===
+    // 加粗深黑髋球铰座
+    for (const s of [-1, 1]) {
+      const hipSocket = buildJointBall(0.072, jointMat);
+      hipSocket.position.set(s * 0.112, -0.028, 0);
+      pelvis.add(hipSocket);
+    }
+
+    // === 2. 腰腹深黑分隔环 + 健壮胸廓 ===
     const spine = new THREE.Group();
-    spine.position.set(0, 0.085, 0);
+    spine.position.set(0, 0.088, 0);
     pelvis.add(spine);
 
-    // 腰部深炭灰过渡环，清晰体现脊柱屈折
-    const waistJoint = new THREE.Mesh(
-      new THREE.SphereGeometry(0.112, 24, 14).scale(1.04, 0.48, 0.72),
+    const waistRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.134, 0.134, 0.056, 26).scale(1.06, 1, 0.72),
       jointMat,
     );
-    waistJoint.castShadow = true;
-    waistJoint.receiveShadow = true;
-    spine.add(waistJoint);
+    waistRing.position.set(0, 0.008, 0);
+    waistRing.castShadow = true;
+    waistRing.receiveShadow = true;
+    spine.add(waistRing);
 
-    // 雕塑倒三角胸廓与腰腹
     const torsoProfile: ProfilePoint[] = [
-      [0.01, 0.01],
-      [0.025, 0.122],
-      [0.115, 0.130], // 收腰
-      [0.215, 0.158], // 肋弓展开
-      [0.315, 0.180], // 宽阔胸肌/背阔肌
-      [0.382, 0.168], // 肩带上方
-      [0.415, 0.105], // 斜方肌上缘
-      [0.425, 0.01],
+      [0.032, 0.01],
+      [0.044, 0.140],
+      [0.125, 0.148],
+      [0.220, 0.176],
+      [0.318, 0.200],
+      [0.386, 0.184],
+      [0.418, 0.118],
+      [0.428, 0.01],
     ];
-    const torso = buildSplitFrontBackSculpt(torsoProfile, 1.06, 0.68, frontMat, backMat, 22);
-    spine.add(torso);
+    spine.add(buildSplitTorso(torsoProfile, 1.08, 0.70, frontMat, backMat, 24));
 
-    // 前胸胸肌自然扁宽微凸（提升雕塑立体感，避免半球贴片感）
+    // 前胸胸肌块（利落微凸，正反一秒分清）
     for (const s of [-1, 1]) {
-      const pec = buildJointBall(0.070, frontMat);
-      pec.scale.set(1.20, 0.72, 0.36);
-      pec.position.set(s * 0.074, 0.312, 0.082);
+      const pec = buildJointBall(0.076, frontMat);
+      pec.scale.set(1.22, 0.72, 0.34);
+      pec.position.set(s * 0.082, 0.314, 0.095);
       spine.add(pec);
     }
-    const subtleSeamMat = createMat(0xd5d0c6, 0.65, 0.02);
-    // 胸骨正中极细浅色中线（柔和提示正前方，不抢眼）
-    const sternum = new THREE.Mesh(new THREE.CapsuleGeometry(0.006, 0.11, 4, 8), subtleSeamMat);
-    sternum.position.set(0, 0.305, 0.116);
+    const sternum = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.12, 4, 8), seamMat);
+    sternum.position.set(0, 0.306, 0.128);
     spine.add(sternum);
 
-    // 后背肩胛微隆起轮廓（背面立体感）
-    for (const s of [-1, 1]) {
-      const scap = buildJointBall(0.068, backMat);
-      scap.scale.set(0.95, 1.15, 0.42);
-      scap.position.set(s * 0.082, 0.315, -0.092);
-      spine.add(scap);
+    // 后背脊柱凸棱块（俯卧/背面同样一眼认出）
+    for (let i = 0; i < 4; i++) {
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.054, 0.022), ridgeMat);
+      seg.position.set(0, 0.11 + i * 0.078, -0.126);
+      seg.castShadow = true;
+      spine.add(seg);
     }
 
-    // === 3. 颈部与头部（立体鼻子、下巴、双耳、前后分色） ===
+    // === 3. 加粗颈柱与高辨识度雕塑头颅 ===
     const neck = new THREE.Group();
-    neck.position.set(0, 0.42, 0.0);
+    neck.position.set(0, 0.424, 0);
     spine.add(neck);
 
-    const neckBall = buildJointBall(0.056, jointMat);
-    neckBall.position.set(0, 0.008, 0);
-    neck.add(neckBall);
+    neck.add(buildJointBall(0.064, jointMat));
+    neck.add(buildLathe([[0.01, 0.064], [0.055, 0.058], [0.098, 0.060]], 1.0, 1.02, frontMat));
+    neck.add(buildLathe([[0.01, 0.065], [0.055, 0.059], [0.098, 0.061]], 1.0, 1.03, backMat, Math.PI / 2, Math.PI, 18));
 
-    const neckCyl = buildSculptedLathe(
-      [
-        [0.01, 0.056],
-        [0.055, 0.050],
-        [0.095, 0.052],
-      ],
-      1.0,
-      1.02,
-      frontMat,
-    );
-    // 颈后侧弧面改为深石板灰，连贯后背色块
-    const neckBack = buildSculptedLathe(
-      [
-        [0.01, 0.057],
-        [0.055, 0.051],
-        [0.095, 0.053],
-      ],
-      1.0,
-      1.03,
-      backMat,
-      Math.PI / 2,
-      Math.PI,
-      18,
-    );
-    neck.add(neckCyl, neckBack);
+    const head = new THREE.Group();
+    head.position.set(0, 0.168, 0.012);
+    neck.add(head);
 
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.165, 0.01);
-    neck.add(headGroup);
-
-    // 雕塑头颅轮廓（额头饱满、下颌收窄）
     const headProfile: ProfilePoint[] = [
-      [-0.098, 0.004], // 下巴底
-      [-0.082, 0.052], // 下颌角收窄
-      [-0.035, 0.078], // 颧骨与脸颊
-      [0.025, 0.088],  // 太阳穴
-      [0.080, 0.084],  // 额头
-      [0.115, 0.058],
-      [0.128, 0.004],
+      [-0.102, 0.004],
+      [-0.086, 0.058],
+      [-0.036, 0.086],
+      [0.026, 0.096],
+      [0.086, 0.092],
+      [0.122, 0.064],
+      [0.136, 0.004],
     ];
-    headGroup.add(buildSplitFrontBackSculpt(headProfile, 0.96, 1.12, frontMat, backMat, 22));
+    head.add(buildSplitTorso(headProfile, 0.96, 1.12, frontMat, backMat, 24));
 
-    // 立体雕塑鼻子（同色暖白鼻梁与圆润鼻尖，利落不突兀，侧/俯视朝向一清二楚）
-    const noseBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.036, 6, 12), frontMat);
-    noseBridge.position.set(0, 0.002, 0.095);
-    noseBridge.rotation.x = -0.32;
+    // 立体鼻子与下巴
+    const noseBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.042, 6, 12), frontMat);
+    noseBridge.position.set(0, 0.004, 0.104);
+    noseBridge.rotation.x = -0.30;
     noseBridge.castShadow = true;
-    const noseTip = buildJointBall(0.014, frontMat);
-    noseTip.scale.set(0.96, 0.80, 1.18);
-    noseTip.position.set(0, -0.016, 0.112);
-    headGroup.add(noseBridge, noseTip);
-
-    // 清晰下巴前端突出标记（方便看“收下巴”动作）
-    const chin = buildJointBall(0.032, frontMat);
-    chin.scale.set(1.16, 0.80, 0.95);
-    chin.position.set(0, -0.076, 0.044);
-    headGroup.add(chin);
-
-    // 柔和眉弓棱线（浅暖灰雕塑高光过渡，替代黑方块）
-    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.072, 6, 12), subtleSeamMat);
+    const noseTip = buildJointBall(0.017, frontMat);
+    noseTip.scale.set(0.95, 0.80, 1.24);
+    noseTip.position.set(0, -0.016, 0.124);
+    const chin = buildJointBall(0.036, frontMat);
+    chin.scale.set(1.18, 0.82, 0.96);
+    chin.position.set(0, -0.080, 0.048);
+    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.010, 0.080, 6, 12), seamMat);
     brow.rotation.z = Math.PI / 2;
-    brow.position.set(0, 0.026, 0.088);
-    brow.scale.set(1, 1, 0.72);
-    headGroup.add(brow);
+    brow.position.set(0, 0.028, 0.095);
+    brow.scale.set(1, 1, 0.68);
+    head.add(noseBridge, noseTip, chin, brow);
 
-    // 双耳（左耳天青蓝小点、右耳雾灰小点，转头也能瞬间分辨左右）
-    const earL = buildJointBall(0.022, leftMat);
-    earL.scale.set(0.48, 1.18, 0.78);
-    earL.position.set(0.086, 0.002, -0.005);
-    const earR = buildJointBall(0.022, rightMat);
-    earR.scale.set(0.48, 1.18, 0.78);
-    earR.position.set(-0.086, 0.002, -0.005);
-    headGroup.add(earL, earR);
+    // 左右耳同步左右肢色（头部旋转也能秒判左右）
+    const earL = buildJointBall(0.025, leftUpMat);
+    earL.scale.set(0.46, 1.18, 0.78);
+    earL.position.set(0.092, 0.002, -0.006);
+    const earR = buildJointBall(0.025, rightUpMat);
+    earR.scale.set(0.46, 1.18, 0.78);
+    earR.position.set(-0.092, 0.002, -0.006);
+    head.add(earL, earR);
 
-    // === 4. 双臂（含独立前臂旋前/旋后轴 + 清晰立体大拇指） ===
+    // === 4. 加粗分段双臂（上段/肘黑球/下段/腕黑球/手掌/大拇指 + 旋转方向条） ===
     const buildArm = (side: 'R' | 'L') => {
       const sgn = side === 'L' ? 1 : -1;
-      const limbMat = side === 'L' ? leftMat : rightMat;
+      const upMat = side === 'L' ? leftUpMat : rightUpMat;
+      const lowMat = side === 'L' ? leftLowMat : rightLowMat;
 
       const shoulder = new THREE.Group();
-      shoulder.position.set(sgn * 0.212, 0.345, 0);
+      shoulder.position.set(sgn * 0.236, 0.346, 0);
       spine.add(shoulder);
 
-      // 深炭灰肩球铰 + 三角肌外罩
-      shoulder.add(buildJointBall(0.056, jointMat));
-      const deltoid = buildJointBall(0.062, limbMat);
-      deltoid.scale.set(0.95, 1.12, 0.94);
-      deltoid.position.set(sgn * 0.010, -0.036, 0);
+      // 加粗深黑肩球铰
+      shoulder.add(buildJointBall(0.068, jointMat));
+      const deltoid = buildJointBall(0.072, upMat);
+      deltoid.scale.set(0.95, 1.10, 0.94);
+      deltoid.position.set(sgn * 0.012, -0.052, 0);
       shoulder.add(deltoid);
 
-      // 上臂（肱二头肌/肱三头肌饱满弧度）
-      const upperArm = buildLimbSegment(0.285, 0.054, 0.058, 0.42, 0.044, 0.94, 1.06, limbMat);
-      shoulder.add(upperArm);
+      // 健壮上臂（留出清晰肩球与肘球分隔）
+      shoulder.add(buildSolidSegment(0.285, 0.026, 0.026, 0.064, 0.070, 0.44, 0.055, 0.96, 1.06, upMat));
 
-      // 肘部铰链（仅负责屈伸）
+      // 肘部加粗深黑球铰
       const elbow = new THREE.Group();
       elbow.position.set(0, -0.285, 0);
       shoulder.add(elbow);
-      elbow.add(buildJointBall(0.044, jointMat));
+      elbow.add(buildJointBall(0.056, jointMat));
 
-      // 前臂旋前/旋后独立旋转子轴（转拇指只动这里）
+      // 前臂旋前/旋后独立子轴
       const forearmTwist = new THREE.Group();
       elbow.add(forearmTwist);
 
-      const forearm = buildLimbSegment(0.255, 0.043, 0.047, 0.30, 0.033, 0.96, 1.05, limbMat);
-      forearmTwist.add(forearm);
+      // 健壮前臂（浅一阶色块，清晰区分上臂与前臂！）
+      forearmTwist.add(buildSolidSegment(0.260, 0.024, 0.022, 0.054, 0.060, 0.32, 0.044, 0.96, 1.06, lowMat));
 
-      // 手腕球铰
+      // 右前臂桡侧（拇指侧 +Z）纵向旋转指示棱条：拧转拇指时肉眼一眼看出旋转方向！
+      if (side === 'R') {
+        const rotStripe = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.210, 0.024), rotStripeMat);
+        rotStripe.position.set(0, -0.132, 0.056);
+        rotStripe.castShadow = true;
+        forearmTwist.add(rotStripe);
+      }
+
+      // 手腕加粗深黑球铰
       const wrist = new THREE.Group();
-      wrist.position.set(0, -0.255, 0);
+      wrist.position.set(0, -0.260, 0);
       forearmTwist.add(wrist);
-      wrist.add(buildJointBall(0.031, jointMat));
+      wrist.add(buildJointBall(0.040, jointMat));
 
-      // 立体手掌（扁平微弧，中立位时掌心朝身体内侧，拇指朝前 +Z）
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.088, 0.072), limbMat);
-      palm.position.set(0, -0.048, 0);
+      // 立体手掌（加厚）
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.096, 0.084), lowMat);
+      palm.position.set(0, -0.058, 0);
       palm.castShadow = true;
       palm.receiveShadow = true;
       wrist.add(palm);
 
-      // 并拢四指圆润指尖端
-      const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.046, 6, 12), limbMat);
+      // 四指并拢圆润前端
+      const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.052, 6, 12), lowMat);
       fingers.rotation.x = Math.PI / 2;
-      fingers.scale.set(0.95, 1.0, 1.15);
-      fingers.position.set(0, -0.102, 0);
+      fingers.scale.set(0.96, 1.0, 1.15);
+      fingers.position.set(0, -0.114, 0);
       fingers.castShadow = true;
       wrist.add(fingers);
 
-      // 清晰立体的两节大拇指（十字固关键！指端用高对比白色帽一眼锁定朝向）
+      // 加粗醒目两节立体大拇指（十字固核心指标，白色指帽 + 深色旋转条相连）
       const thumbGroup = new THREE.Group();
-      thumbGroup.position.set(-sgn * 0.008, -0.026, 0.034);
-      thumbGroup.rotation.x = 0.72; // 自然向前外展约 41°
-      const thumbBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.032, 6, 12), limbMat);
-      thumbBase.position.set(0, -0.022, 0.016);
+      thumbGroup.position.set(-sgn * 0.006, -0.030, 0.044);
+      thumbGroup.rotation.x = 0.72;
+      const thumbBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.038, 8, 12), side === 'R' ? rotStripeMat : lowMat);
+      thumbBase.position.set(0, -0.026, 0.020);
       thumbBase.rotation.x = 0.35;
       thumbBase.castShadow = true;
-      const thumbTip = new THREE.Mesh(new THREE.SphereGeometry(0.0145, 16, 12), landmarkLightMat);
-      thumbTip.position.set(0, -0.044, 0.030);
+      const thumbTip = new THREE.Mesh(new THREE.SphereGeometry(0.021, 18, 14), thumbCapMat);
+      thumbTip.position.set(0, -0.052, 0.038);
       thumbTip.castShadow = true;
       thumbGroup.add(thumbBase, thumbTip);
       wrist.add(thumbGroup);
 
-      return { shoulder, elbow, forearmTwist, wrist };
+      return { shoulder, elbow, forearmTwist, wrist, thumbTipR: thumbTip };
     };
 
     const armR = buildArm('R');
     const armL = buildArm('L');
 
-    // === 5. 双腿（含屈膝独立小腿旋转轴 + 突出立体脚跟与脚尖） ===
+    // === 5. 加粗分段双腿（大腿 / 深黑膝球 / 小腿 / 深黑踝球 / 突出跟骨与脚尖） ===
     const buildLeg = (side: 'R' | 'L') => {
       const sgn = side === 'L' ? 1 : -1;
-      const limbMat = side === 'L' ? leftMat : rightMat;
+      const upMat = side === 'L' ? leftUpMat : rightUpMat;
+      const lowMat = side === 'L' ? leftLowMat : rightLowMat;
 
       const hip = new THREE.Group();
-      hip.position.set(sgn * 0.102, -0.030, 0);
+      hip.position.set(sgn * 0.112, -0.028, 0);
       pelvis.add(hip);
-      hip.add(buildJointBall(0.068, jointMat));
 
-      // 大腿（股四头肌与腘绳肌弧度）
-      const thigh = buildLimbSegment(0.415, 0.082, 0.086, 0.36, 0.060, 0.96, 1.07, limbMat);
-      hip.add(thigh);
+      // 健壮大腿
+      hip.add(buildSolidSegment(0.415, 0.034, 0.032, 0.096, 0.102, 0.36, 0.072, 0.96, 1.07, upMat));
 
-      // 膝部铰链（仅负责屈伸）
+      // 膝部加粗深黑球铰
       const knee = new THREE.Group();
       knee.position.set(0, -0.415, 0);
       hip.add(knee);
-      knee.add(buildJointBall(0.056, jointMat));
+      knee.add(buildJointBall(0.068, jointMat));
 
-      // 小腿旋转独立子轴（为第 3 阶段内侧足跟勾预留）
+      // 屈膝独立小腿旋转子轴（为第 3 阶段内侧足跟勾预留）
       const tibiaTwist = new THREE.Group();
       knee.add(tibiaTwist);
 
-      // 小腿（腓肠肌肚微微向后突出）
-      const shin = buildLimbSegment(0.395, 0.054, 0.063, 0.28, 0.040, 0.92, 1.08, limbMat);
-      tibiaTwist.add(shin);
-      const calfBelly = buildJointBall(0.054, limbMat);
-      calfBelly.scale.set(0.88, 1.65, 0.96);
-      calfBelly.position.set(0, -0.125, -0.022);
+      // 健壮小腿 + 腓肠肌肚
+      tibiaTwist.add(buildSolidSegment(0.395, 0.028, 0.024, 0.068, 0.076, 0.28, 0.050, 0.94, 1.08, lowMat));
+      const calfBelly = buildJointBall(0.064, lowMat);
+      calfBelly.scale.set(0.88, 1.62, 0.98);
+      calfBelly.position.set(0, -0.132, -0.026);
       tibiaTwist.add(calfBelly);
 
-      // 脚踝与清晰立体脚跟(跟骨) + 前脚掌(脚尖)
+      // 脚踝加粗深黑球铰
       const ankle = new THREE.Group();
       ankle.position.set(0, -0.395, 0);
       tibiaTwist.add(ankle);
-      ankle.add(buildJointBall(0.039, jointMat));
+      ankle.add(buildJointBall(0.048, jointMat));
 
-      // 立体突出脚跟（跟骨）：向后明显隆起，强化足跟勾抓握识别
-      const heelBlock = new THREE.Mesh(new THREE.SphereGeometry(0.041, 18, 14), limbMat);
-      heelBlock.scale.set(0.90, 0.86, 1.24);
-      heelBlock.position.set(0, -0.026, -0.042);
+      // 突出深色跟骨块（脚跟）
+      const heelBlock = new THREE.Mesh(new THREE.SphereGeometry(0.046, 18, 14), heelMat);
+      heelBlock.scale.set(0.94, 0.88, 1.32);
+      heelBlock.position.set(0, -0.030, -0.048);
       heelBlock.castShadow = true;
-      const heelCap = new THREE.Mesh(new THREE.SphereGeometry(0.027, 16, 12), landmarkDarkMat);
-      heelCap.scale.set(0.92, 0.80, 0.82);
-      heelCap.position.set(0, -0.028, -0.078);
-      ankle.add(heelBlock, heelCap);
+      ankle.add(heelBlock);
 
-      // 圆润足弓过渡
-      const arch = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.115, 8, 14), limbMat);
+      // 圆润足弓与前脚掌
+      const arch = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.120, 8, 14), lowMat);
       arch.rotation.x = Math.PI / 2;
       arch.scale.set(1.08, 0.72, 1.0);
-      arch.position.set(0, -0.034, 0.042);
+      arch.position.set(0, -0.036, 0.044);
       arch.castShadow = true;
       arch.receiveShadow = true;
       ankle.add(arch);
 
-      // 圆润微翘前脚掌与浅白脚尖（清晰区分脚跟与脚尖）
-      const forefoot = new THREE.Mesh(new THREE.SphereGeometry(0.041, 18, 12), limbMat);
-      forefoot.scale.set(1.04, 0.50, 1.28);
-      forefoot.position.set(0, -0.035, 0.122);
+      const forefoot = new THREE.Mesh(new THREE.SphereGeometry(0.046, 18, 12), lowMat);
+      forefoot.scale.set(1.06, 0.52, 1.32);
+      forefoot.position.set(0, -0.038, 0.126);
       forefoot.castShadow = true;
-      const toeTip = new THREE.Mesh(new THREE.CapsuleGeometry(0.015, 0.048, 8, 12), landmarkLightMat);
+      const toeTip = new THREE.Mesh(new THREE.CapsuleGeometry(0.017, 0.056, 8, 12), thumbCapMat);
       toeTip.rotation.z = Math.PI / 2;
-      toeTip.scale.set(0.88, 1.0, 1.22);
-      toeTip.position.set(0, -0.030, 0.160);
+      toeTip.scale.set(0.92, 1.0, 1.22);
+      toeTip.position.set(0, -0.032, 0.166);
       toeTip.castShadow = true;
       ankle.add(forefoot, toeTip);
 
@@ -465,10 +443,12 @@ export class Mannequin {
       pelvis,
       spine,
       neck,
+      head,
       shoulderR: armR.shoulder,
       elbowR: armR.elbow,
       forearmTwistR: armR.forearmTwist,
       wristR: armR.wrist,
+      thumbTipR: armR.thumbTipR,
       shoulderL: armL.shoulder,
       elbowL: armL.elbow,
       forearmTwistL: armL.forearmTwist,
@@ -483,87 +463,51 @@ export class Mannequin {
       ankleL: legL.ankle,
     };
 
-    // 注册贴地检测关键点（确保任意躺/坐/弯曲姿态不穿地、不悬空飞天）
     const addMarker = (parent: THREE.Object3D, x: number, y: number, z: number) => {
       const m = new THREE.Object3D();
       m.position.set(x, y, z);
       parent.add(m);
       this.groundMarkers.push(m);
     };
-    addMarker(pelvis, 0, -0.02, -0.112);   // 臀后背
-    addMarker(pelvis, 0, -0.095, 0);       // 坐骨底
-    addMarker(spine, 0, 0.30, -0.128);     // 上背肩胛
-    addMarker(headGroup, 0, 0.02, -0.105); // 后脑勺
-    addMarker(armR.elbow, 0, -0.04, -0.04);
-    addMarker(armL.elbow, 0, -0.04, -0.04);
-    addMarker(legR.knee, 0, -0.14, -0.075);
-    addMarker(legL.knee, 0, -0.14, -0.075);
-    addMarker(legR.ankle, 0, -0.062, -0.045); // 右脚跟底
-    addMarker(legR.ankle, 0, -0.056, 0.145);  // 右脚尖底
-    addMarker(legL.ankle, 0, -0.062, -0.045); // 左脚跟底
-    addMarker(legL.ankle, 0, -0.056, 0.145);  // 左脚尖底
+    addMarker(pelvis, 0, -0.02, -0.130);
+    addMarker(pelvis, 0, -0.105, 0);
+    addMarker(spine, 0, 0.30, -0.145);
+    addMarker(head, 0, 0.02, -0.112);
+    addMarker(legR.knee, 0, -0.14, -0.088);
+    addMarker(legL.knee, 0, -0.14, -0.088);
+    addMarker(legR.ankle, 0, -0.068, -0.052);
+    addMarker(legR.ankle, 0, -0.060, 0.145);
+    addMarker(legL.ankle, 0, -0.068, -0.052);
+    addMarker(legL.ankle, 0, -0.060, 0.145);
   }
 
-  /** 应用受限关节角并自动贴合 y=0 垫面 */
   applyPose(p: JointAngles): void {
     const j = this.joints;
 
-    // 骨盆俯仰：pelvisTilt=0 => 仰卧平躺(-90°)，90 => 端坐(0°)
-    j.pelvis.rotation.set(
-      (p.pelvisTilt - 90) * DEG,
-      p.pelvisTurn * DEG,
-      p.pelvisSide * DEG,
-      'YXZ',
-    );
+    j.pelvis.rotation.set((p.pelvisTilt - 90) * DEG, p.pelvisTurn * DEG, p.pelvisSide * DEG, 'YXZ');
     j.spine.rotation.set(p.spineFlex * DEG, 0, 0);
     j.neck.rotation.set(p.neckFlex * DEG, 0, 0);
 
-    // 右臂（负 X 侧）
-    j.shoulderR.rotation.set(
-      -p.shoulderFlexR * DEG,
-      p.shoulderTwistR * DEG,
-      p.shoulderAbductR * DEG,
-      'YXZ',
-    );
+    j.shoulderR.rotation.set(-p.shoulderFlexR * DEG, p.shoulderTwistR * DEG, p.shoulderAbductR * DEG, 'YXZ');
     j.elbowR.rotation.set(-p.elbowFlexR * DEG, 0, 0);
-    // 右前臂：用户滑杆 -80°(朝内/旋前) => +Y 旋转把 +Z 拇指转向 +X(内侧)；+80°(朝外/旋后) => -Y 转向 -X(外侧)
     j.forearmTwistR.rotation.set(0, -p.forearmTwistR * DEG, 0);
     j.wristR.rotation.set(-p.wristFlexR * DEG, 0, 0);
 
-    // 左臂（正 X 侧）
-    j.shoulderL.rotation.set(
-      -p.shoulderFlexL * DEG,
-      p.shoulderTwistL * DEG,
-      p.shoulderAbductL * DEG,
-      'YXZ',
-    );
+    j.shoulderL.rotation.set(-p.shoulderFlexL * DEG, p.shoulderTwistL * DEG, p.shoulderAbductL * DEG, 'YXZ');
     j.elbowL.rotation.set(-p.elbowFlexL * DEG, 0, 0);
     j.forearmTwistL.rotation.set(0, p.forearmTwistL * DEG, 0);
     j.wristL.rotation.set(-p.wristFlexL * DEG, 0, 0);
 
-    // 右腿
-    j.hipR.rotation.set(
-      -p.hipFlexR * DEG,
-      p.hipTwistR * DEG,
-      p.hipAbductR * DEG,
-      'YXZ',
-    );
+    j.hipR.rotation.set(-p.hipFlexR * DEG, p.hipTwistR * DEG, p.hipAbductR * DEG, 'YXZ');
     j.kneeR.rotation.set(p.kneeFlexR * DEG, 0, 0);
     j.tibiaTwistR.rotation.set(0, p.tibiaTwistR * DEG, 0);
     j.ankleR.rotation.set(p.ankleFlexR * DEG, 0, 0);
 
-    // 左腿
-    j.hipL.rotation.set(
-      -p.hipFlexL * DEG,
-      p.hipTwistL * DEG,
-      p.hipAbductL * DEG,
-      'YXZ',
-    );
+    j.hipL.rotation.set(-p.hipFlexL * DEG, p.hipTwistL * DEG, p.hipAbductL * DEG, 'YXZ');
     j.kneeL.rotation.set(p.kneeFlexL * DEG, 0, 0);
     j.tibiaTwistL.rotation.set(0, p.tibiaTwistL * DEG, 0);
     j.ankleL.rotation.set(p.ankleFlexL * DEG, 0, 0);
 
-    // 自动贴合垫面 y = 0（保证最低接触点落在垫面上，不飞天也不穿地）
     this.root.updateMatrixWorld(true);
     let minY = Infinity;
     for (const marker of this.groundMarkers) {
@@ -576,13 +520,40 @@ export class Mannequin {
     this.root.updateMatrixWorld(true);
   }
 
-  /** 返回右肘与右前臂中点的当前世界坐标，供“特写”镜头动态追踪 */
-  getRightArmFocusTarget(): THREE.Vector3 {
+  getLandmarks(): MannequinLandmarks {
     this.root.updateMatrixWorld(true);
-    const e = new THREE.Vector3();
-    const w = new THREE.Vector3();
-    this.joints.elbowR.getWorldPosition(e);
-    this.joints.wristR.getWorldPosition(w);
-    return e.lerp(w, 0.38);
+    const wp = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+    const wq = (o: THREE.Object3D) => o.getWorldQuaternion(new THREE.Quaternion());
+
+    const shoulderR = wp(this.joints.shoulderR);
+    const elbowR = wp(this.joints.elbowR);
+    const wristR = wp(this.joints.wristR);
+    const thumbTipR = wp(this.joints.thumbTipR);
+    const upperArmMidR = shoulderR.clone().lerp(elbowR, 0.56);
+
+    const upperArmDirR = elbowR.clone().sub(shoulderR).normalize();
+    const forearmDirR = wristR.clone().sub(elbowR).normalize();
+    const thumbDirR = thumbTipR.clone().sub(wristR).normalize();
+
+    return {
+      pelvis: wp(this.joints.pelvis),
+      chest: wp(this.joints.spine).add(new THREE.Vector3(0, 0.08, 0)),
+      head: wp(this.joints.head),
+      shoulderR,
+      elbowR,
+      wristR,
+      thumbTipR,
+      elbowRQuat: wq(this.joints.elbowR),
+      upperArmMidR,
+      shoulderRQuat: wq(this.joints.shoulderR),
+      forearmDirR,
+      upperArmDirR,
+      thumbDirR,
+    };
+  }
+
+  getRightArmFocusTarget(): THREE.Vector3 {
+    const lm = this.getLandmarks();
+    return lm.elbowR.clone().lerp(lm.wristR, 0.34);
   }
 }

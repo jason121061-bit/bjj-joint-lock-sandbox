@@ -1,54 +1,75 @@
-import type { ScenarioConfig, SliderDef } from '../model/types';
+import type { FlexibilityLevel, ScenarioConfig, SliderDef } from '../model/types';
+import type { AppState } from '../state/store';
 
 export interface ControlPanelCallbacks {
   onSliderChange: (id: string, value: number) => void;
+  onToggleFulcrum: (id: string) => void;
+  onSealFulcrums: () => void;
+  onPlayEscape: () => void;
+  onSelectGrip: (id: string) => void;
+  onAttackerKg: (kg: number) => void;
+  onDefenderKg: (kg: number) => void;
+  onFlexibility: (flex: FlexibilityLevel) => void;
   onResetPose: () => void;
 }
 
-/**
- * 独立滚动控制区：
- * - 第一阶段提供 3 根白话滑杆（带横向拖拽方向锁定，彻底避免横拉滑杆时带动页面上下晃动）；
- * - 补足足够长的阶段占位区块，供真手机 iPhone Safari 实测「滚面板时画布不动、长按不弹系统菜单」。
- */
+const FLEX_OPTIONS: Array<{ id: FlexibilityLevel; label: string }> = [
+  { id: 'tight', label: '偏紧' },
+  { id: 'average', label: '常人' },
+  { id: 'flexible', label: '柔韧' },
+];
+
 export class ControlPanel {
   private sliderInputs = new Map<string, HTMLInputElement>();
   private sliderValues = new Map<string, HTMLElement>();
+  private sliderBlocks = new Map<string, HTMLElement>();
+  private sliderDescs = new Map<string, HTMLElement>();
   private sliderDefs = new Map<string, SliderDef>();
+  private fulcrumBtns = new Map<string, HTMLButtonElement>();
+  private gripBtns = new Map<string, HTMLButtonElement>();
+  private flexBtns = new Map<FlexibilityLevel, HTMLButtonElement>();
+  private gripEffectEl: HTMLElement | null = null;
+  private detailNoteEl: HTMLElement | null = null;
+  private escapeMsgEl: HTMLElement | null = null;
+  private atkInput: HTMLInputElement | null = null;
+  private defInput: HTMLInputElement | null = null;
+  private atkVal: HTMLElement | null = null;
+  private defVal: HTMLElement | null = null;
 
   constructor(
     private readonly host: HTMLElement,
     private readonly cb: ControlPanelCallbacks,
   ) {}
 
-  renderScenario(scenario: ScenarioConfig, values: Record<string, number>): void {
+  renderScenario(sc: ScenarioConfig, state: AppState): void {
     this.host.innerHTML = '';
     this.sliderInputs.clear();
     this.sliderValues.clear();
+    this.sliderBlocks.clear();
+    this.sliderDescs.clear();
     this.sliderDefs.clear();
+    this.fulcrumBtns.clear();
+    this.gripBtns.clear();
+    this.flexBtns.clear();
 
-    // 卡片 1：基础姿态测试滑杆（第 1 阶段）
+    // 1. 情境滑杆卡片
     const sliderCard = document.createElement('section');
     sliderCard.className = 'panel-card';
-
     const head = document.createElement('div');
     head.className = 'card-head';
-    head.innerHTML = `
-      <div>
-        <h2 class="card-title">${scenario.name}</h2>
-        <p class="card-sub">${scenario.subtitle}</p>
-      </div>
-    `;
+    head.innerHTML = `<div><h2 class="card-title">${sc.name} · 情境滑杆</h2><p class="card-sub" data-role="detail-note">${state.mechanics.detailNote}</p></div>`;
+    this.detailNoteEl = head.querySelector('[data-role="detail-note"]');
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'touch-btn is-secondary';
-    resetBtn.textContent = '恢复默认姿势';
+    resetBtn.textContent = '重置本招';
     resetBtn.addEventListener('click', () => this.cb.onResetPose());
     head.appendChild(resetBtn);
     sliderCard.appendChild(head);
 
-    for (const def of scenario.sliders) {
+    for (const def of sc.sliders) {
       this.sliderDefs.set(def.id, def);
-      const val = values[def.id] ?? def.defaultValue;
+      const val = state.sliderValues[def.id] ?? def.defaultValue;
 
       const block = document.createElement('div');
       block.className = 'slider-block';
@@ -74,15 +95,7 @@ export class ControlPanel {
       input.max = String(def.max);
       input.step = String(def.step);
       input.value = String(val);
-
-      // 阻止横向拉动滑杆时事件穿透导致控制区纵向晃动
-      input.addEventListener(
-        'touchmove',
-        (e) => {
-          e.stopPropagation();
-        },
-        { passive: true },
-      );
+      input.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
       input.addEventListener('input', () => {
         const num = Number(input.value);
         valSpan.textContent = this.formatVal(def, num);
@@ -103,66 +116,132 @@ export class ControlPanel {
 
       this.sliderInputs.set(def.id, input);
       this.sliderValues.set(def.id, valSpan);
+      this.sliderBlocks.set(def.id, block);
+      this.sliderDescs.set(def.id, desc);
     }
-
     this.host.appendChild(sliderCard);
 
-    // 卡片 2：受技者配色与关键标志图例（便于真机 10 秒内核对正反/左右）
-    const colorCard = document.createElement('section');
-    colorCard.className = 'panel-card';
-    colorCard.innerHTML = `
-      <h2 class="card-title">人偶朝向与色弱友好配色</h2>
-      <div class="color-key-row">
-        <div class="color-key-item"><span class="swatch" style="background:#f2eee5"></span>前胸 / 正脸：浅暖白</div>
-        <div class="color-key-item"><span class="swatch" style="background:#323b48"></span>后背 / 后脑：深石板灰</div>
-        <div class="color-key-item"><span class="swatch" style="background:#3898ec"></span>左侧肢体：天青蓝</div>
-        <div class="color-key-item"><span class="swatch" style="background:#9aa3ae"></span>右侧肢体：中性雾灰</div>
-      </div>
-      <p class="card-sub">
-        右侧主受攻区采用低饱和雾灰与深炭灰球铰分隔，不会与后续阶段的“黄 → 红”受力高亮撞色。已立体做出：<strong>鼻子与下巴</strong>（判朝向）、<strong>大拇指</strong>（十字固关键）、<strong>跟骨脚跟与脚尖</strong>（足跟勾关键）。
-      </p>
-    `;
-    this.host.appendChild(colorCard);
-
-    // 卡片 3：真机手势验收自检清单（提供充足滚动高度）
-    const checkCard = document.createElement('section');
-    checkCard.className = 'panel-card';
-    checkCard.innerHTML = `
-      <h2 class="card-title">真手机验收自检清单（请上下滚动测试）</h2>
-      <p class="card-sub">向下滑动本区域时，顶部 3D 画布应稳稳固定不动，页面整体不出现弹性乱跳。</p>
-      <ul class="checklist">
-        <li class="checklist-item"><span class="check-num">1</span><span><strong>单指拖动 3D 画布</strong>：只旋转观察视角，绝不扯动四肢。</span></li>
-        <li class="checklist-item"><span class="check-num">2</span><span><strong>双指捏合 3D 画布</strong>：只缩放 3D 镜头，Safari 网页本身不会放大缩小。</span></li>
-        <li class="checklist-item"><span class="check-num">3</span><span><strong>长按任意按钮或文字</strong>：不弹出 iOS 复制 / 查询 / 翻译系统菜单。</span></li>
-        <li class="checklist-item"><span class="check-num">4</span><span><strong>横向拖动上方 3 根滑杆</strong>：人偶姿态实时跟随变化，下方滚动区不跟着上下晃动。</span></li>
-        <li class="checklist-item"><span class="check-num">5</span><span><strong>点击顶部视角按钮与「重置视角」</strong>：镜头平滑切换并回到初始斜视构图。</span></li>
-        <li class="checklist-item"><span class="check-num">6</span><span><strong>刘海与底部横条避让</strong>：安全区内按钮完整可见，可点区域均不小于 44×44px。</span></li>
-      </ul>
-    `;
-    this.host.appendChild(checkCard);
-
-    // 卡片 4：后续阶段模块占位（保持第一阶段边界清晰，不偷跑）
-    const nextCard = document.createElement('section');
-    nextCard.className = 'panel-card';
-    nextCard.innerHTML = `
-      <h2 class="card-title">后续阶段模块预留位（本阶段未启用）</h2>
-      <p class="card-sub">当前仅开放第 1 阶段地基，等你在真机验收通过后再按阶段逐个启用：</p>
-      <div class="placeholder-grid">
-        <div class="placeholder-tile"><strong>第 2 阶段：十字固</strong><span>情境滑杆 + 支点垫块 + 逃脱演示</span></div>
-        <div class="placeholder-tile"><strong>第 3 阶段：内侧足跟勾</strong><span>膝线锁死 + 静默撕裂风险曲线</span></div>
-        <div class="placeholder-tile"><strong>第 4 阶段：其余五招</strong><span>美式 / 木村 / 膝十字 / 裸绞 / 三角</span></div>
-        <div class="placeholder-tile"><strong>第 5 阶段：进阶与解剖</strong><span>单关节精调 + 肌肉韧带 + 筋膜链</span></div>
+    // 2. 支点开关与逃脱演示
+    const fulcrumCard = document.createElement('section');
+    fulcrumCard.className = 'panel-card';
+    fulcrumCard.innerHTML = `
+      <div class="card-head">
+        <h2 class="card-title">支点开关与逃脱演示</h2>
+        <span class="card-sub">也可轻点 3D 垫块切换</span>
       </div>
     `;
-    this.host.appendChild(nextCard);
+    const fGrid = document.createElement('div');
+    fGrid.className = 'fulcrum-grid';
+    for (const f of sc.fulcrums) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'touch-btn fulcrum-btn';
+      btn.innerHTML = `<span>${f.name}</span><small>权重 ${f.weight}%</small>`;
+      btn.addEventListener('click', () => this.cb.onToggleFulcrum(f.id));
+      this.fulcrumBtns.set(f.id, btn);
+      fGrid.appendChild(btn);
+    }
+    fulcrumCard.appendChild(fGrid);
 
-    // 默认收起的折叠区外壳（符合第 3 节布局规范）
+    const actionRow = document.createElement('div');
+    actionRow.className = 'action-row';
+    const escBtn = document.createElement('button');
+    escBtn.type = 'button';
+    escBtn.className = 'touch-btn is-active action-btn';
+    escBtn.textContent = '模拟逃脱';
+    escBtn.addEventListener('click', () => this.cb.onPlayEscape());
+
+    const sealBtn = document.createElement('button');
+    sealBtn.type = 'button';
+    sealBtn.className = 'touch-btn is-secondary action-btn';
+    sealBtn.textContent = '补支点封堵';
+    sealBtn.addEventListener('click', () => this.cb.onSealFulcrums());
+    actionRow.append(escBtn, sealBtn);
+    fulcrumCard.appendChild(actionRow);
+
+    const safety = document.createElement('div');
+    safety.className = 'safety-note';
+    safety.textContent = sc.escapeSafetyNote;
+    fulcrumCard.appendChild(safety);
+
+    const escMsg = document.createElement('div');
+    escMsg.className = 'card-sub';
+    escMsg.setAttribute('data-role', 'escape-msg');
+    this.escapeMsgEl = escMsg;
+    fulcrumCard.appendChild(escMsg);
+    this.host.appendChild(fulcrumCard);
+
+    // 3. 握法与体型差距
+    const gripCard = document.createElement('section');
+    gripCard.className = 'panel-card';
+    gripCard.innerHTML = `<h2 class="card-title">握法与体型差距</h2>`;
+
+    const gripRow = document.createElement('div');
+    gripRow.className = 'grip-row';
+    for (const g of sc.grips) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'touch-btn grip-btn';
+      btn.textContent = g.name;
+      btn.addEventListener('click', () => this.cb.onSelectGrip(g.id));
+      this.gripBtns.set(g.id, btn);
+      gripRow.appendChild(btn);
+    }
+    gripCard.appendChild(gripRow);
+
+    const gripEff = document.createElement('p');
+    gripEff.className = 'card-sub';
+    this.gripEffectEl = gripEff;
+    gripCard.appendChild(gripEff);
+
+    const weightWrap = document.createElement('div');
+    weightWrap.className = 'weight-grid';
+    weightWrap.innerHTML = `
+      <div class="slider-block">
+        <div class="slider-top"><label class="slider-label" for="sl-atk-kg">施技者体重</label><span class="slider-value" id="val-atk-kg">${state.body.attackerKg} kg</span></div>
+        <div class="slider-track-area"><input id="sl-atk-kg" class="range-input" type="range" min="45" max="125" step="1" value="${state.body.attackerKg}" /></div>
+      </div>
+      <div class="slider-block">
+        <div class="slider-top"><label class="slider-label" for="sl-def-kg">受技者体重</label><span class="slider-value" id="val-def-kg">${state.body.defenderKg} kg</span></div>
+        <div class="slider-track-area"><input id="sl-def-kg" class="range-input" type="range" min="45" max="125" step="1" value="${state.body.defenderKg}" /></div>
+      </div>
+    `;
+    this.atkInput = weightWrap.querySelector('#sl-atk-kg');
+    this.defInput = weightWrap.querySelector('#sl-def-kg');
+    this.atkVal = weightWrap.querySelector('#val-atk-kg');
+    this.defVal = weightWrap.querySelector('#val-def-kg');
+    this.atkInput!.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+    this.defInput!.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+    this.atkInput!.addEventListener('input', () => this.cb.onAttackerKg(Number(this.atkInput!.value)));
+    this.defInput!.addEventListener('input', () => this.cb.onDefenderKg(Number(this.defInput!.value)));
+    gripCard.appendChild(weightWrap);
+
+    const flexLabel = document.createElement('div');
+    flexLabel.className = 'slider-label';
+    flexLabel.textContent = '受技者柔韧度（影响损伤起始点）';
+    gripCard.appendChild(flexLabel);
+
+    const flexRow = document.createElement('div');
+    flexRow.className = 'grip-row';
+    for (const opt of FLEX_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'touch-btn grip-btn';
+      btn.textContent = opt.label;
+      btn.addEventListener('click', () => this.cb.onFlexibility(opt.id));
+      this.flexBtns.set(opt.id, btn);
+      flexRow.appendChild(btn);
+    }
+    gripCard.appendChild(flexRow);
+    this.host.appendChild(gripCard);
+
+    // 4. 默认收起的折叠区（符合说明书第 3 节）
     const advAcc = document.createElement('details');
     advAcc.className = 'accordion';
     advAcc.innerHTML = `
       <summary class="accordion-summary"><span>进阶精调（第 5 阶段启用）</span><span>展开 ▾</span></summary>
       <div class="accordion-body">
-        <div>此处将放置单关节精调滑杆，并用绿色标出成人常见活动范围、红色标出超界区间。界面绝不暴露专业动画术语（如三轴欧拉角）。</div>
+        <div>当前阶段先专注把「十字固」实体模型与力学闭环做透；单关节绿/红区间精调将在第 5 阶段开放。</div>
       </div>
     `;
     this.host.appendChild(advAcc);
@@ -170,35 +249,64 @@ export class ControlPanel {
     const anatAcc = document.createElement('details');
     anatAcc.className = 'accordion';
     anatAcc.innerHTML = `
-      <summary class="accordion-summary"><span>解剖图层与筋膜链（第 5 阶段启用）</span><span>展开 ▾</span></summary>
+      <summary class="accordion-summary"><span>解剖图层（第 5 阶段启用完整版）</span><span>展开 ▾</span></summary>
       <div class="accordion-body">
-        <div>此处将放置骨骼、主要双关节肌肉（肱二头肌、腘绳肌、股直肌、腓肠肌）、韧带关节囊与颈部血管的分层开关。</div>
-        <div>筋膜链将明确标注为“理论模型，证据不如解剖结构扎实”。</div>
+        <div><strong>当前已高亮：</strong>${sc.targetStructureLabel}</div>
+        <div>${sc.targetStructureDesc}</div>
+        <div>完整的骨骼、双关节肌肉与筋膜链（将注明为理论模型）将在第 5 阶段开放。</div>
       </div>
     `;
     this.host.appendChild(anatAcc);
 
-    // 底部留白缓冲卡：确保在各种尺寸手机竖屏上都能顺畅上下滚动数百像素
-    const bufferCard = document.createElement('section');
-    bufferCard.className = 'panel-card';
-    bufferCard.innerHTML = `
-      <h2 class="card-title">滚动到底部边界标识</h2>
-      <p class="card-sub">
-        如果你已经看到这里，说明独立滚动区正常工作！此时请向上看一眼：<strong>顶部 3D 画布和常驻仪表应该始终停在原位没有跟着滚走。</strong>
-        确认完第 1 阶段所有手感后，告诉我“通过”即可进入第 2 阶段（完整十字固）。
-      </p>
-    `;
-    this.host.appendChild(bufferCard);
+    this.sync(sc, state);
   }
 
-  syncValues(values: Record<string, number>): void {
+  sync(sc: ScenarioConfig, state: AppState): void {
+    // 滑杆数值与依赖支点置灰禁用
     for (const [id, input] of this.sliderInputs) {
-      const def = this.sliderDefs.get(id);
-      const val = values[id];
-      if (def === undefined || val === undefined) continue;
-      if (Number(input.value) !== val) input.value = String(val);
+      const def = this.sliderDefs.get(id)!;
+      const val = state.sliderValues[id] ?? def.defaultValue;
+      if (Number(input.value) !== Math.round(val)) input.value = String(val);
       const lbl = this.sliderValues.get(id);
       if (lbl) lbl.textContent = this.formatVal(def, val);
+
+      const blocked = Boolean(def.requiresFulcrum && !state.enabledFulcrums.has(def.requiresFulcrum));
+      input.disabled = blocked;
+      this.sliderBlocks.get(id)?.classList.toggle('is-disabled', blocked);
+      const desc = this.sliderDescs.get(id);
+      if (desc) desc.textContent = blocked ? (def.disabledReason ?? def.description) : def.description;
+    }
+
+    // 支点按钮态
+    for (const [id, btn] of this.fulcrumBtns) {
+      const on = state.enabledFulcrums.has(id);
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+
+    // 握法按钮态与一句效果说明
+    for (const [id, btn] of this.gripBtns) {
+      const on = state.gripId === id;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    const activeGrip = sc.grips.find((g) => g.id === state.gripId) ?? sc.grips[0];
+    if (this.gripEffectEl) this.gripEffectEl.textContent = activeGrip.effectText;
+
+    // 体重与柔韧度
+    if (this.atkVal) this.atkVal.textContent = `${state.body.attackerKg} kg`;
+    if (this.defVal) this.defVal.textContent = `${state.body.defenderKg} kg`;
+    if (this.atkInput) this.atkInput.value = String(state.body.attackerKg);
+    if (this.defInput) this.defInput.value = String(state.body.defenderKg);
+    for (const [fid, btn] of this.flexBtns) {
+      const on = state.body.flexibility === fid;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+
+    if (this.detailNoteEl) this.detailNoteEl.textContent = state.mechanics.detailNote;
+    if (this.escapeMsgEl) {
+      this.escapeMsgEl.textContent = state.escapeMessage || (state.mechanics.canEscape ? sc.escapeOpenDesc : sc.escapeBlockedDesc);
     }
   }
 

@@ -7,11 +7,6 @@ export interface LayoutElements {
   controlPanelHost: HTMLElement;
 }
 
-/**
- * 构建响应式固定骨架：
- * - 手机竖屏：上画布(46%固定不滚) -> 细栏 -> 常驻仪表 -> 独立滚动控制区
- * - 电脑版/手机横屏：左画布、右面板，功能完全一致
- */
 export function createLayout(mount: HTMLElement): LayoutElements {
   const root = document.createElement('div');
   root.className = 'app-shell';
@@ -19,15 +14,16 @@ export function createLayout(mount: HTMLElement): LayoutElements {
   const stageRegion = document.createElement('div');
   stageRegion.className = 'stage-region';
 
-  // 画布内唯一极简图例标注（无交互，不压住关键关节）
+  // 画布内唯一极简图例标注（无交互，不遮挡模型）
   const legend = document.createElement('div');
   legend.className = 'stage-legend';
   legend.setAttribute('aria-hidden', 'true');
   legend.innerHTML = `
-    <span class="legend-item"><span class="swatch" style="background:#f2eee5"></span>前胸</span>
-    <span class="legend-item"><span class="swatch" style="background:#323b48"></span>后背</span>
-    <span class="legend-item"><span class="swatch" style="background:#3898ec"></span>左肢</span>
-    <span class="legend-item"><span class="swatch" style="background:#9aa3ae"></span>右肢</span>
+    <span class="legend-item"><span class="swatch" style="background:#f7f4ec"></span>前</span>
+    <span class="legend-item"><span class="swatch" style="background:#2c3545"></span>背</span>
+    <span class="legend-item"><span class="swatch" style="background:#2576d2"></span>左</span>
+    <span class="legend-item"><span class="swatch" style="background:#8a96a6"></span>右(受攻)</span>
+    <span class="legend-item"><span class="swatch" style="background:#141820"></span>关节</span>
   `;
   stageRegion.appendChild(legend);
 
@@ -45,7 +41,7 @@ export function createLayout(mount: HTMLElement): LayoutElements {
 
   const controlPanelHost = document.createElement('div');
   controlPanelHost.className = 'panel-scroll';
-  controlPanelHost.setAttribute('aria-label', '控制与验收面板');
+  controlPanelHost.setAttribute('aria-label', '控制面板');
 
   sideColumn.append(topStripHost, dashboardHost, controlPanelHost);
   root.append(stageRegion, sideColumn);
