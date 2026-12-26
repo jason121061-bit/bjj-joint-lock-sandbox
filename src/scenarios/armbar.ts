@@ -249,6 +249,24 @@ export const armbarScenario: ScenarioConfig = {
       defLm.wristR.clone().add(new THREE.Vector3(-0.02, 0.02, -0.04)),
       new THREE.Vector3(defLm.wristR.x - 0.32, defLm.wristR.y - 0.04, defLm.wristR.z - 0.18),
     );
+    const minYAfter = attacker.getMinGroundY();
+    if (Number.isFinite(minYAfter) && minYAfter > 0.02) {
+      attacker.translateWorld(0, 0.002 - minYAfter, 0);
+    }
+  },
+  activeLimbs: { defender: ['armR'], attacker: ['legR', 'legL', 'armR', 'armL'], intensity: 0.72 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const rw = defender.getAnchorWorldPosition('rightWrist');
+    const elbow = defender.getLandmarks().elbowR;
+    const straight = clamp((values.straighten ?? 62) / 100, 0, 1);
+    const hipPush = clamp((values.hipPush ?? 54) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: rw.x, y: rw.y, z: rw.z }, dir: { x: -0.25, y: -0.92, z: -0.28 }, length: 0.24 + straight * 0.20, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('hip_wedge')) {
+      arrows.push({ origin: { x: elbow.x, y: elbow.y - 0.04, z: elbow.z - 0.05 }, dir: { x: 0.1, y: 0.96, z: 0.25 }, length: 0.20 + hipPush * 0.18, colorHex: 0x38bdf8 });
+    }
+    return arrows;
   },
   computePadLayout(defLm, _atkLm, sv) {
     const tightness = (sv.tightness ?? 78) / 100;

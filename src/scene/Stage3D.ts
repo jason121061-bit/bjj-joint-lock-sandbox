@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { AnatomyOverlay } from '../body/AnatomyOverlay';
 import { ATTACKER_PALETTE, DEFENDER_PALETTE, Mannequin, toWorldLandmarks } from '../body/Mannequin';
-import { resolveCoreTorsoCollisions, resolveDualCollisions } from '../model/collision';
+import { resolveCoreTorsoCollisions, resolveDualCollisions, resolveThighCapsulePushOut } from '../model/collision';
 import type { BlendedMannequinFrame, FighterProfile } from '../engine/tacticalTypes';
 import type {
+  ActiveLimbsConfig,
   AnatomyLayerState,
   BiArticularMuscleId,
   BodyParams,
@@ -11,10 +12,12 @@ import type {
   CollisionMode,
   DualScenePose,
   EscapeProgress,
+  ForceArrowSpec,
   MechanicsOutput,
   ScenarioConfig,
 } from '../model/types';
 import { CameraRig } from './CameraRig';
+import { ForceArrows } from './ForceArrows';
 import { FulcrumPads } from './FulcrumPads';
 
 function createFloorLabelMesh(text: string, color: string): THREE.Mesh {
@@ -42,18 +45,17 @@ function createFloorLabelMesh(text: string, color: string): THREE.Mesh {
 }
 
 /**
- * Three.js 双实体高对比舞台：
- * - defender：象牙白/石板灰 + 蓝左/钢灰右（我方/受技者）
- * - attacker：战术青绿无道服实体人偶（对手/施技者）
- * - 兼容两种模式：
- *   1) 实战推演关键帧动画（updateAnimatedFrame）：插值帧 → 核心躯干防穿模 → postIK → clampToMat
- *   2) 自由调姿沙盒（updateSceneState）：保留原有支点垫块、解剖高亮层与完整交互
+ * Three.js 战术解剖双实体舞台：
+ * - defender：亮雾面珊瑚橙 / 白（我方/受技者）
+ * - attacker：冷静雾面天蓝 / 深灰（对手/施技者）
+ * - 双侧强 Rim Light + 均匀轮廓描边 + 3D 受力方向箭头 + 单一 rAF 帧驱动
  */
 export class Stage3D {
   public readonly defender = new Mannequin(DEFENDER_PALETTE);
   public readonly attacker = new Mannequin(ATTACKER_PALETTE);
   public readonly anatomy = new AnatomyOverlay();
   public readonly fulcrums = new FulcrumPads();
+  public readonly forceArrows = new ForceArrows();
 
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
@@ -61,13 +63,14 @@ export class Stage3D {
   private readonly cameraRig: CameraRig;
   private readonly resizeObserver: ResizeObserver;
   private rafId = 0;
+  private frameDriver: ((now: number) => void) | null = null;
   private onTapFulcrum: ((id: string) => void) | null = null;
   private pointerDownPos: { x: number; y: number; t: number } | null = null;
   private cleanupTapListeners: Array<() => void> = [];
 
   constructor(private readonly container: HTMLElement, initialCamera: CameraPresetConfig) {
-    this.scene.background = new THREE.Color(0x1b222e);
-    this.scene.fog = new THREE.Fog(0x1b222e, 6.2, 14.5);
+    this.scene.background = new THREE.Color(0x161c26);
+    this.scene.fog = new THREE.Fog(0x161c26, 6.2, 14.5);
 
     const rect = this.container.getBoundingClientRect();
     const width = Math.max(200, rect.width);
@@ -84,7 +87,7 @@ export class Stage3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.07;
+    this.renderer.toneMappingExposure = 1.06;
 
     const canvas = this.renderer.domElement;
     canvas.className = 'stage-canvas';
@@ -97,6 +100,7 @@ export class Stage3D {
     this.scene.add(this.attacker.root);
     this.scene.add(this.anatomy.group);
     this.scene.add(this.fulcrums.group);
+    this.scene.add(this.forceArrows.group);
 
     this.cameraRig = new CameraRig(this.camera, canvas, initialCamera);
     this.setupTapHandler(canvas);
@@ -106,6 +110,11 @@ export class Stage3D {
     this.handleResize();
 
     this.startLoop();
+  }
+
+  /** 注册单一 requestAnimationFrame 帧驱动回调（在相机更新和渲染前同步驱动骨骼/IK/滑块） */
+  setFrameDriver(fn: ((now: number) => void) | null): void {
+    this.frameDriver = fn;
   }
 
   setOnTapFulcrum(fn: (id: string) => void): void {
@@ -136,11 +145,11 @@ export class Stage3D {
   }
 
   private setupLights(): void {
-    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x2b3648, 0.98);
+    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x263142, 0.92);
     hemi.position.set(0, 5.5, 0);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.48);
+    const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.38);
     keyLight.position.set(-2.6, 5.2, 2.8);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
@@ -155,17 +164,22 @@ export class Stage3D {
     keyLight.shadow.normalBias = 0.02;
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xcde2ff, 0.68);
-    rimLight.position.set(3.0, 2.8, -3.0);
-    this.scene.add(rimLight);
+    // 强化双侧轮廓 Rim Light，贴身缠斗时清晰勾勒双人边缘
+    const rimLightCool = new THREE.DirectionalLight(0x93c5fd, 1.25);
+    rimLightCool.position.set(3.2, 2.6, -3.2);
+    this.scene.add(rimLightCool);
+
+    const rimLightWarm = new THREE.DirectionalLight(0xffedd5, 0.95);
+    rimLightWarm.position.set(-3.2, 2.2, -2.6);
+    this.scene.add(rimLightWarm);
   }
 
   private setupFloor(): void {
     const matMesh = new THREE.Mesh(
       new THREE.CircleGeometry(3.6, 64),
       new THREE.MeshStandardMaterial({
-        color: 0x232b38,
-        roughness: 0.90,
+        color: 0x202734,
+        roughness: 0.92,
         metalness: 0.02,
       }),
     );
@@ -173,7 +187,7 @@ export class Stage3D {
     matMesh.receiveShadow = true;
     this.scene.add(matMesh);
 
-    const grid = new THREE.GridHelper(4.8, 16, 0x45546c, 0x323d50);
+    const grid = new THREE.GridHelper(4.8, 16, 0x3f4e66, 0x2c3648);
     grid.position.y = 0.001;
     this.scene.add(grid);
 
@@ -181,22 +195,20 @@ export class Stage3D {
     headLbl.position.set(0, 0.004, -1.16);
     const footLbl = createFloorLabelMesh('▼ 南 / 脚侧', '#e2e8f0');
     footLbl.position.set(0, 0.004, 1.18);
-    const rightLbl = createFloorLabelMesh('◀ 我方右肢侧', '#cbd5e1');
+    const rightLbl = createFloorLabelMesh('◀ 我方右肢(橙)', '#fb923c');
     rightLbl.position.set(-1.12, 0.004, 0.02);
     rightLbl.rotation.z = Math.PI / 2;
-    const leftLbl = createFloorLabelMesh('我方左肢侧 ▶', '#60a5fa');
+    const leftLbl = createFloorLabelMesh('我方左肢(白) ▶', '#f1f5f9');
     leftLbl.position.set(1.12, 0.004, 0.02);
     leftLbl.rotation.z = -Math.PI / 2;
     this.scene.add(headLbl, footLbl, rightLbl, leftLbl);
   }
 
   /**
-   * 实战推演关键帧动画渲染管线（严格遵循微调顺序，避免 IK 与碰撞互相抖动）：
-   * 1. 应用身高/体重/臂展体型变形
-   * 2. 应用四元数 Slerp 插值帧
-   * 3. 核心躯干胶囊体防穿模（允许贴身压制接触，不动手臂）
-   * 4. 执行步级 postIK（抓腕/压脸/封闭腿锁不飘离）
-   * 5. 最终垫面防穿透钳位 clampToMat(0.002)
+   * 实战推演关键帧渲染管线：
+   * 1. 体型变形 → 2. 四元数帧 → 3. 核心躯干/骨盆胶囊防穿模 → 4. postIK
+   * 5. 大腿胶囊防穿模推出 + 轻量复检躯干防穿模 → 6. 垫面钳位
+   * 7. activeLimbs 发光高亮 → 8. 3D 受力方向箭头
    */
   updateAnimatedFrame(
     defFrame: BlendedMannequinFrame,
@@ -208,6 +220,8 @@ export class Stage3D {
     postIKT: number,
     showAttacker: boolean,
     cameraTargetY?: number,
+    activeLimbs?: ActiveLimbsConfig,
+    computeForceArrows?: (d: Mannequin, a: Mannequin) => ForceArrowSpec[],
   ): void {
     this.fulcrums.group.visible = false;
     this.anatomy.group.visible = false;
@@ -220,15 +234,30 @@ export class Stage3D {
     this.attacker.root.visible = showAttacker;
 
     if (showAttacker) {
-      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.016);
+      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.014);
     }
 
     if (postIK && showAttacker) {
       postIK(this.defender, this.attacker, postIKT, userProfile, opponentProfile);
     }
 
+    if (showAttacker) {
+      resolveThighCapsulePushOut(this.defender, this.attacker, 0.008);
+      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.016);
+    }
+
     this.defender.clampToMat(0.002);
     this.attacker.clampToMat(0.002);
+
+    const intensity = activeLimbs?.intensity ?? 0.55;
+    this.defender.setActiveLimbs(activeLimbs?.defender ?? [], intensity);
+    this.attacker.setActiveLimbs(showAttacker ? (activeLimbs?.attacker ?? []) : [], intensity);
+
+    if (computeForceArrows && showAttacker) {
+      this.forceArrows.update(computeForceArrows(this.defender, this.attacker));
+    } else {
+      this.forceArrows.clear();
+    }
 
     if (typeof cameraTargetY === 'number' && Number.isFinite(cameraTargetY)) {
       this.cameraRig.softTrackTargetY(cameraTargetY, 0.14);
@@ -264,16 +293,13 @@ export class Stage3D {
     this.fulcrums.group.visible = true;
     this.anatomy.group.visible = true;
 
-    // 1. 真实体重体型变形
     this.defender.setBodyWeight(body.defenderKg);
     this.attacker.setBodyWeight(body.attackerKg);
 
-    // 2. 初定位
     this.defender.applyPlacement(dualPose.defender);
     this.attacker.applyPlacement(dualPose.attacker);
     this.attacker.root.visible = showAttacker;
 
-    // 3. 实时双骨 IK（抓腕、扣颈、4字三角锁、支撑脚/膝落地）
     if (sc.applyPostPoseIK) {
       sc.applyPostPoseIK(
         this.defender,
@@ -285,14 +311,22 @@ export class Stage3D {
       );
     }
 
-    // 4. 胶囊体迭代碰撞分离（防双 125kg 互穿及手臂穿大腿）
     if (showAttacker) {
       resolveDualCollisions(this.defender, this.attacker, sc.collisionMode ?? 'joint_lock');
     }
 
-    // 5. 最终垫面防穿透钳位
     this.defender.clampToMat(0.002);
     this.attacker.clampToMat(0.002);
+
+    const glowStrength = Math.min(1, 0.35 + mech.jointStress * 0.65);
+    this.defender.setActiveLimbs(sc.activeLimbs?.defender ?? [], glowStrength);
+    this.attacker.setActiveLimbs(showAttacker ? (sc.activeLimbs?.attacker ?? []) : [], glowStrength);
+
+    if (sc.computeForceArrows && showAttacker) {
+      this.forceArrows.update(sc.computeForceArrows(this.defender, this.attacker, sliderValues, enabledFulcrums));
+    } else {
+      this.forceArrows.clear();
+    }
 
     const defLm = this.defender.getLandmarks();
     const atkLm = this.attacker.getLandmarks();
@@ -344,6 +378,7 @@ export class Stage3D {
 
   private startLoop(): void {
     const tick = (now: number) => {
+      if (this.frameDriver) this.frameDriver(now);
       this.cameraRig.update(now);
       this.renderer.render(this.scene, this.camera);
       this.rafId = requestAnimationFrame(tick);

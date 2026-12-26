@@ -1,4 +1,4 @@
-import type { CollisionMode } from '../model/types';
+import type { ActiveLimbsConfig, CollisionMode, ForceArrowSpec } from '../model/types';
 import { applyEasing, blendMannequinPlacements } from './PoseInterpolator';
 import type {
   BlendedMannequinFrame,
@@ -17,13 +17,15 @@ export interface EvaluatedFrame {
   postIK: DualKeyframe['postIK'];
   postIKT: number;
   cameraTargetY: number | undefined;
+  activeLimbs: ActiveLimbsConfig | undefined;
+  computeForceArrows: TimelineStep['computeForceArrows'];
 }
 
 type Listener = (state: PlaybackState) => void;
 
 /**
  * 阶段化状态机与时间轴播放器：
- * Step 1 -> Step 2 -> Step 3 -> Step 4 (pauseForDecision=true 自动暂停) -> 用户选招后平滑播 Step 5/6 分支
+ * 支持单一外部 rAF 时钟（setExternalClock + tickExternal），消除双 rAF 抢帧与卡顿。
  */
 export class AnimationPlayer {
   private entry: TechniqueEntry;
@@ -35,10 +37,21 @@ export class AnimationPlayer {
   private currentTimeSec = 0;
   private rafId = 0;
   private lastTickMs = 0;
+  private useExternalClock = false;
   private listeners = new Set<Listener>();
 
   constructor(initialEntry: TechniqueEntry) {
     this.entry = initialEntry;
+  }
+
+  /** 启用由 Stage3D 统一 rAF 驱动时间轴，不再另开内部 requestAnimationFrame */
+  setExternalClock(enabled: boolean): void {
+    this.useExternalClock = enabled;
+    if (enabled) this.stopLoop();
+  }
+
+  isPlayingNow(): boolean {
+    return this.isPlaying;
   }
 
   getEntry(): TechniqueEntry {
@@ -52,7 +65,6 @@ export class AnimationPlayer {
     return [...this.entry.introSteps, ...branch.branchSteps];
   }
 
-  /** 每个步骤占据的时间区间：Step 0 为初始停顿点 (t=0)，后续步骤持续 durationSec */
   private getStepBoundaries(steps: TimelineStep[]): number[] {
     const ends: number[] = [];
     let acc = 0;
@@ -155,46 +167,59 @@ export class AnimationPlayer {
     this.lastTickMs = 0;
   }
 
+  private advanceBy(now: number): boolean {
+    if (!this.isPlaying) return false;
+    if (!this.lastTickMs) {
+      this.lastTickMs = now;
+      return false;
+    }
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastTickMs) / 1000)) * this.speed;
+    this.lastTickMs = now;
+    const total = this.getTotalDurationSec();
+    const decisionAt = this.getDecisionTimeSec();
+
+    const nextTime = this.currentTimeSec + dt;
+
+    if (!this.activeBranchId && decisionAt !== null && this.currentTimeSec < decisionAt && nextTime >= decisionAt) {
+      this.currentTimeSec = decisionAt;
+      this.isPlaying = false;
+      this.waitingForDecision = true;
+      this.stopLoop();
+      return true;
+    }
+
+    if (nextTime >= total) {
+      this.currentTimeSec = total;
+      this.isPlaying = false;
+      if (this.activeBranchId) {
+        this.branchCompleted = true;
+      } else if (decisionAt !== null) {
+        this.waitingForDecision = true;
+      }
+      this.stopLoop();
+      return true;
+    }
+
+    this.currentTimeSec = nextTime;
+    return true;
+  }
+
+  /** 由 Stage3D 单一 rAF 回调调用；若时间轴前进则返回 true */
+  tickExternal(now: number): boolean {
+    return this.advanceBy(now);
+  }
+
   private startLoop(): void {
-    if (this.rafId) return;
     this.lastTickMs = performance.now();
+    if (this.useExternalClock || this.rafId) return;
     const tick = (now: number) => {
       if (!this.isPlaying) {
         this.rafId = 0;
         return;
       }
-      const dt = Math.min(0.1, (now - this.lastTickMs) / 1000) * this.speed;
-      this.lastTickMs = now;
-      const total = this.getTotalDurationSec();
-      const decisionAt = this.getDecisionTimeSec();
-
-      const nextTime = this.currentTimeSec + dt;
-
-      if (!this.activeBranchId && decisionAt !== null && this.currentTimeSec < decisionAt && nextTime >= decisionAt) {
-        this.currentTimeSec = decisionAt;
-        this.isPlaying = false;
-        this.waitingForDecision = true;
-        this.stopLoop();
-        this.emit();
-        return;
-      }
-
-      if (nextTime >= total) {
-        this.currentTimeSec = total;
-        this.isPlaying = false;
-        if (this.activeBranchId) {
-          this.branchCompleted = true;
-        } else if (decisionAt !== null) {
-          this.waitingForDecision = true;
-        }
-        this.stopLoop();
-        this.emit();
-        return;
-      }
-
-      this.currentTimeSec = nextTime;
-      this.emit();
-      this.rafId = requestAnimationFrame(tick);
+      const changed = this.advanceBy(now);
+      if (changed) this.emit();
+      if (this.isPlaying) this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -219,7 +244,6 @@ export class AnimationPlayer {
     const total = this.getTotalDurationSec();
     if (total <= 0) return;
     if (this.waitingForDecision && !this.activeBranchId) {
-      // 用户仍在决策点：点播放则重放主线到决策点
       this.currentTimeSec = 0;
       this.waitingForDecision = false;
     } else if (this.currentTimeSec >= total - 0.005) {
@@ -247,7 +271,8 @@ export class AnimationPlayer {
     this.emit();
   }
 
-  seekTo(timeSec: number): void {
+  /** 高频进度条拖动直写时间轴，不广播监听器以免触发同步整树 DOM 更新 */
+  seekToSilent(timeSec: number): void {
     this.stopLoop();
     this.isPlaying = false;
     const total = this.getTotalDurationSec();
@@ -255,6 +280,10 @@ export class AnimationPlayer {
     const decisionAt = this.getDecisionTimeSec();
     this.waitingForDecision = !this.activeBranchId && decisionAt !== null && Math.abs(this.currentTimeSec - decisionAt) < 0.02;
     this.branchCompleted = Boolean(this.activeBranchId && this.currentTimeSec >= total - 0.01);
+  }
+
+  seekTo(timeSec: number): void {
+    this.seekToSilent(timeSec);
     this.emit();
   }
 
@@ -316,7 +345,6 @@ export class AnimationPlayer {
     this.emit();
   }
 
-  /** 根据当前播放时间戳与双方真实体型计算插值后的双人渲染帧 */
   evaluateFrame(user: FighterProfile, opponent: FighterProfile): EvaluatedFrame {
     const { fromIndex, index, localT, step, prevStep } = this.getCurrentStepInfo();
     const easing = step.easing ?? 'easeInOutCubic';
@@ -346,9 +374,12 @@ export class AnimationPlayer {
         ? yFrom + (yTo - yFrom) * easedT
         : yTo ?? yFrom;
 
-    // 关键帧过渡时：后半程逐步切向目标步 postIK，保证手腕/腿锁平滑贴合
     const activePostIK = fromIndex === index ? step.keyframe.postIK : (step.keyframe.postIK ?? prevStep.keyframe.postIK);
     const postIKT = fromIndex === index ? 1 : (step.keyframe.postIK ? easedT : 1 - easedT);
+
+    // 避免未使用类型警告
+    const computeForceArrows: ((d: Parameters<NonNullable<TimelineStep['computeForceArrows']>>[0], a: Parameters<NonNullable<TimelineStep['computeForceArrows']>>[1]) => ForceArrowSpec[]) | undefined =
+      step.computeForceArrows ?? prevStep.computeForceArrows;
 
     return {
       defenderFrame,
@@ -357,6 +388,8 @@ export class AnimationPlayer {
       postIK: activePostIK,
       postIKT,
       cameraTargetY,
+      activeLimbs: step.activeLimbs ?? prevStep.activeLimbs,
+      computeForceArrows,
     };
   }
 }

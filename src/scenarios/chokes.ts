@@ -259,6 +259,21 @@ export const rncScenario: ScenarioConfig = {
     const atkMinY = attacker.getMinGroundY();
     if (Number.isFinite(atkMinY)) attacker.translateWorld(0, 0.002 - atkMinY, 0);
   },
+  activeLimbs: { defender: ['head'], attacker: ['armR', 'armL', 'legR', 'legL'], intensity: 0.78 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const neckL = defender.getAnchorWorldPosition('neckLeft');
+    const neckR = defender.getAnchorWorldPosition('neckRight');
+    const sq = clamp((values.tightness ?? 66) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: neckL.x, y: neckL.y, z: neckL.z }, dir: { x: -0.95, y: 0, z: -0.3 }, length: 0.18 + sq * 0.16, colorHex: 0xef4444 },
+      { origin: { x: neckR.x, y: neckR.y, z: neckR.z }, dir: { x: 0.95, y: 0, z: -0.3 }, length: 0.18 + sq * 0.16, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('rear_hand_head')) {
+      const h = defender.getLandmarks().head;
+      arrows.push({ origin: { x: h.x, y: h.y, z: h.z - 0.10 }, dir: { x: 0, y: -0.1, z: 0.99 }, length: 0.24, colorHex: 0xf59e0b });
+    }
+    return arrows;
+  },
   computePadLayout(defLm) {
     return [
       {
@@ -626,6 +641,22 @@ export const triangleScenario: ScenarioConfig = {
     defender.clampToMat(0.002);
     const atkMinY = attacker.getMinGroundY();
     if (Number.isFinite(atkMinY)) attacker.translateWorld(0, 0.002 - atkMinY, 0);
+  },
+  activeLimbs: { defender: ['head', 'armR'], attacker: ['legR', 'legL', 'armR', 'armL'], intensity: 0.80 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const neckL = defender.getAnchorWorldPosition('neckLeft');
+    const neckR = defender.getAnchorWorldPosition('neckRight');
+    const head = defender.getLandmarks().head;
+    const pull = clamp((values.pullHead ?? 58) / 100, 0, 1);
+    const tight = clamp((values.tightness ?? 66) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: neckL.x, y: neckL.y, z: neckL.z }, dir: { x: -0.96, y: 0.1, z: -0.25 }, length: 0.18 + tight * 0.16, colorHex: 0xef4444 },
+      { origin: { x: neckR.x, y: neckR.y, z: neckR.z }, dir: { x: 0.96, y: 0.1, z: -0.25 }, length: 0.18 + tight * 0.16, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('pull_crown')) {
+      arrows.push({ origin: { x: head.x, y: head.y + 0.08, z: head.z }, dir: { x: 0, y: -0.90, z: -0.44 }, length: 0.20 + pull * 0.20, colorHex: 0xf59e0b });
+    }
+    return arrows;
   },
   computePadLayout(defLm) {
     return [

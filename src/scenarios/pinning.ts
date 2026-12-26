@@ -303,6 +303,20 @@ export const sideControlPinScenario: ScenarioConfig = {
     );
     attacker.clampToMat(0.002);
   },
+  activeLimbs: { defender: ['head', 'armR'], attacker: ['torso', 'armL', 'armR'], intensity: 0.66 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const chest = defender.getLimbMidpointWorld('torso');
+    const neckL = defender.getAnchorWorldPosition('neckLeft');
+    const wt = clamp((values.chestWeight ?? 82) / 100, 0, 1);
+    const cf = clamp((values.crossface ?? 78) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: chest.x, y: chest.y + 0.08, z: chest.z }, dir: { x: 0, y: -1, z: 0 }, length: 0.22 + wt * 0.18, colorHex: 0x38bdf8 },
+    ];
+    if (enabledFulcrums.has('crossface_wedge')) {
+      arrows.push({ origin: { x: neckL.x, y: neckL.y, z: neckL.z }, dir: { x: 0.85, y: -0.25, z: -0.45 }, length: 0.20 + cf * 0.18, colorHex: 0xf59e0b });
+    }
+    return arrows;
+  },
   computePadLayout(defLm) {
     return [
       {
@@ -664,6 +678,19 @@ export const mountPinScenario: ScenarioConfig = {
       new THREE.Vector3(defEnv.chestHalfWidth + 0.14, lerp(0.14, 0.08, armWalk), defLm.shoulderL.z - 0.06),
     );
     attacker.clampToMat(0.002);
+  },
+  activeLimbs: { defender: ['torso', 'armR', 'armL'], attacker: ['legR', 'legL', 'torso'], intensity: 0.68 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const chest = defender.getLimbMidpointWorld('torso');
+    const h = clamp((values.mountHeight ?? 74) / 100, 0, 1);
+    const armWalk = clamp((values.armWalk ?? 68) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: chest.x, y: chest.y + 0.10, z: chest.z }, dir: { x: 0, y: -1, z: 0 }, length: 0.22 + h * 0.18, colorHex: 0x38bdf8 },
+    ];
+    if (enabledFulcrums.has('knee_clamp')) {
+      arrows.push({ origin: { x: defender.getAnchorWorldPosition('rightRibs').x, y: chest.y, z: chest.z }, dir: { x: 0.9, y: 0.25, z: -0.35 }, length: 0.18 + armWalk * 0.16, colorHex: 0xf59e0b });
+    }
+    return arrows;
   },
   computePadLayout(defLm) {
     return [

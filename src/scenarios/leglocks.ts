@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { getBodyEnvelope } from '../body/Mannequin';
 import { solveLimbIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
-import { evaluateInsideHeelHookMechanics, evaluatePainFirstJointLock } from '../model/mechanics';
+import { clamp, evaluateInsideHeelHookMechanics, evaluatePainFirstJointLock } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
 
 export const insideHeelHookScenario: ScenarioConfig = {
@@ -263,6 +263,18 @@ export const insideHeelHookScenario: ScenarioConfig = {
         new THREE.Vector3(atkLmG.shoulderL.x + 0.24, atkLmG.chest.y, atkLmG.shoulderL.z),
       );
     }
+  },
+  activeLimbs: { defender: ['legR'], attacker: ['legR', 'legL', 'armR', 'armL'], intensity: 0.80 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const defLm = defender.getLandmarks();
+    const twist = (values.heelTwist ?? 16) / 45;
+    const arrows = [
+      { origin: { x: defLm.heelR.x, y: defLm.heelR.y, z: defLm.heelR.z }, dir: { x: 0.78, y: 0.56, z: -0.25 }, length: 0.20 + twist * 0.22, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('knee_line')) {
+      arrows.push({ origin: { x: defLm.kneeR.x, y: defLm.kneeR.y + 0.04, z: defLm.kneeR.z }, dir: { x: -0.82, y: -0.52, z: -0.2 }, length: 0.26, colorHex: 0x38bdf8 });
+    }
+    return arrows;
   },
   computePadLayout(defLm, _atkLm, sv) {
     const lock = (sv.kneeLock ?? 86) / 100;
@@ -585,6 +597,19 @@ export const kneebarScenario: ScenarioConfig = {
         new THREE.Vector3(atkLmG.shoulderL.x - 0.24, atkLmG.chest.y, atkLmG.shoulderL.z),
       );
     }
+  },
+  activeLimbs: { defender: ['legR'], attacker: ['armR', 'armL', 'legR', 'legL'], intensity: 0.76 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const defLm = defender.getLandmarks();
+    const straight = clamp((values.straighten ?? 62) / 100, 0, 1);
+    const hipPush = clamp((values.hipPush ?? 56) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: defLm.ankleR.x, y: defLm.ankleR.y, z: defLm.ankleR.z }, dir: { x: 0, y: -0.92, z: 0.38 }, length: 0.22 + straight * 0.20, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('hip_above_knee')) {
+      arrows.push({ origin: { x: defLm.kneeR.x, y: defLm.kneeR.y - 0.04, z: defLm.kneeR.z - 0.06 }, dir: { x: 0, y: 0.94, z: -0.34 }, length: 0.18 + hipPush * 0.18, colorHex: 0x38bdf8 });
+    }
+    return arrows;
   },
   computePadLayout(defLm, _atkLm, sv) {
     const tight = (sv.tightness ?? 78) / 100;

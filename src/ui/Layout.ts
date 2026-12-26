@@ -45,12 +45,10 @@ export function createLayout(mount: HTMLElement): LayoutElements {
   legend.className = 'stage-legend';
   legend.setAttribute('aria-hidden', 'true');
   legend.innerHTML = `
-    <span class="legend-item"><span class="swatch" style="background:#f7f4ec"></span>前</span>
-    <span class="legend-item"><span class="swatch" style="background:#2c3545"></span>背</span>
-    <span class="legend-item"><span class="swatch" style="background:#2576d2"></span>左</span>
-    <span class="legend-item"><span class="swatch" style="background:#8a96a6"></span>右(受攻)</span>
-    <span class="legend-item" data-legend="attacker"><span class="swatch" style="background:#0f766e"></span>对手</span>
-    <span class="legend-item"><span class="swatch" style="background:#141820"></span>关节</span>
+    <span class="legend-item"><span class="swatch" style="background:linear-gradient(135deg,#f96342 50%,#faf7f2 50%)"></span>我方(珊瑚橙/白)</span>
+    <span class="legend-item" data-legend="attacker"><span class="swatch" style="background:linear-gradient(135deg,#38bdf8 50%,#3b4859 50%)"></span>对手(天蓝/深灰)</span>
+    <span class="legend-item"><span class="swatch" style="background:#3b3f4c"></span>背</span>
+    <span class="legend-item"><span class="swatch" style="background:#1e2430"></span>关节</span>
   `;
   const legendAttackerItem = legend.querySelector('[data-legend="attacker"]') as HTMLElement;
   stageRegion.appendChild(legend);

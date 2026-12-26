@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Mannequin } from '../body/Mannequin';
-import { solveLimbIK } from './ik';
-import type { CollisionMode } from './types';
+import { solveTwoBoneIK } from './ik';
+import type { CollisionMode, LimbName } from './types';
 
 export interface CapsulePrim {
   name: string;
@@ -72,7 +72,7 @@ export function segmentSegmentDistance(
 export function extractBodyCapsules(m: Mannequin): Record<string, CapsulePrim> {
   const lm = m.getLandmarks();
   const e = m.getEnvelope();
-  // 有效碰撞半径取椭圆截面的平均半轴（略收 8% 允许真实皮肉贴合，阻止穿透）
+  // 有效碰撞半径取椭圆截面的平均半轴（允许真实轻微皮肉贴合，阻止穿透）
   const torsoR = (e.chestHalfDepth * 0.92 + e.chestHalfWidth * 0.42) * 0.58;
   const pelvisR = e.pelvisHalfDepth * 0.92;
   return {
@@ -111,11 +111,158 @@ export function measureMaxTorsoPenetration(defender: Mannequin, attacker: Manneq
   return Math.max(0, maxPen);
 }
 
+/** 综合测量躯干/骨盆互穿与大腿穿对方躯干/骨盆的最大穿透深度（米） */
+export function measureMaxCapsulePenetration(
+  defender: Mannequin,
+  attacker: Mannequin,
+): { torsoPen: number; thighTorsoPen: number } {
+  const torsoPen = measureMaxTorsoPenetration(defender, attacker);
+  const dc = extractBodyCapsules(defender);
+  const ac = extractBodyCapsules(attacker);
+  const thighPairs: Array<[CapsulePrim, CapsulePrim]> = [
+    [dc.thighR, ac.torso],
+    [dc.thighR, ac.pelvis],
+    [dc.thighL, ac.torso],
+    [dc.thighL, ac.pelvis],
+    [ac.thighR, dc.torso],
+    [ac.thighR, dc.pelvis],
+    [ac.thighL, dc.torso],
+    [ac.thighL, dc.pelvis],
+  ];
+  let thighTorsoPen = 0;
+  for (const [th, obs] of thighPairs) {
+    const res = segmentSegmentDistance(th.a, th.b, obs.a, obs.b);
+    const pen = th.r + obs.r - res.dist;
+    if (pen > thighTorsoPen) thighTorsoPen = pen;
+  }
+  return { torsoPen, thighTorsoPen: Math.max(0, thighTorsoPen) };
+}
+
 /**
- * 双人胶囊体迭代分离求解器：
- * 1. 核心躯干/头部按场景主轴推出，确保双 125kg 大体重也绝不互穿
- * 2. 肢体避让（骑乘受技者双臂 vs 施技者大腿、侧控右臂 vs 骨盆等）
- * 3. 全程保持 y >= 0.002 不穿地
+ * 大腿胶囊防穿模推出解算器：
+ * 检测双方 thighR/thighL 与对手 torso/pelvis 胶囊是否穿透，若穿透则沿法线外推膝盖 Pole Vector
+ * 并通过 Two-Bone IK 将大腿绕开对方骨盆/胸腔（必要时同步微调踝关节目标点以彻底脱离穿透）。
+ */
+export function resolveThighCapsulePushOut(
+  defender: Mannequin,
+  attacker: Mannequin,
+  allowedThighOverlap = 0.008,
+): void {
+  const sides: Array<{ capKey: 'thighR' | 'thighL'; limb: LimbName; kneeKey: 'kneeR' | 'kneeL'; ankleKey: 'ankleR' | 'ankleL'; hipKey: 'hipR' | 'hipL' }> = [
+    { capKey: 'thighR', limb: 'legR', kneeKey: 'kneeR', ankleKey: 'ankleR', hipKey: 'hipR' },
+    { capKey: 'thighL', limb: 'legL', kneeKey: 'kneeL', ankleKey: 'ankleL', hipKey: 'hipL' },
+  ];
+
+  for (let iter = 0; iter < 3; iter++) {
+    let anyPush = false;
+    const actors: Array<[Mannequin, Mannequin]> = [
+      [defender, attacker],
+      [attacker, defender],
+    ];
+
+    for (const [owner, other] of actors) {
+      for (const s of sides) {
+        const oc = extractBodyCapsules(owner);
+        const xc = extractBodyCapsules(other);
+        const ownerLm = owner.getLandmarks();
+        const otherLm = other.getLandmarks();
+        const th = oc[s.capKey];
+
+        const obstacles = [xc.pelvis, xc.torso];
+        let worstObs: CapsulePrim | null = null;
+        let worstPen = 0;
+        let worstNormal = new THREE.Vector3(1, 0, 0);
+
+        for (const obs of obstacles) {
+          const res = segmentSegmentDistance(th.a, th.b, obs.a, obs.b);
+          const pen = th.r + obs.r - res.dist - allowedThighOverlap;
+          if (pen > worstPen) {
+            worstPen = pen;
+            worstObs = obs;
+            // 法线从对方躯干/骨盆指向大腿外部
+            worstNormal = res.normalAB.clone().negate();
+            if (res.dist < 1e-3) {
+              worstNormal.copy(ownerLm[s.hipKey]).sub(otherLm.pelvis);
+              worstNormal.y = 0;
+              if (worstNormal.lengthSq() < 1e-4) worstNormal.set(s.limb === 'legR' ? -1 : 1, 0, 0);
+              worstNormal.normalize();
+            }
+          }
+        }
+
+        if (!worstObs || worstPen <= 0.004) continue;
+        anyPush = true;
+
+        const kneePos = ownerLm[s.kneeKey].clone();
+        const anklePos = ownerLm[s.ankleKey].clone();
+        const pushDir = worstNormal.clone();
+
+        // 防止把膝盖往下压穿垫面
+        if (kneePos.y < 0.16 && pushDir.y < 0) {
+          pushDir.y = 0;
+          if (pushDir.lengthSq() < 1e-4) {
+            pushDir.copy(ownerLm[s.hipKey]).sub(otherLm.pelvis);
+            pushDir.y = 0;
+          }
+        }
+        if (pushDir.lengthSq() < 1e-5) {
+          pushDir.set(s.limb === 'legR' ? -1 : 1, 0.25, 0);
+        }
+        pushDir.normalize();
+
+        // 1. 先仅通过外推膝盖 Pole Vector 绕开对方骨盆/胸腔（保持脚踝尽可能贴合原位）
+        const ankleRes = segmentSegmentDistance(anklePos, anklePos, worstObs.a, worstObs.b);
+        const ankleClear = worstObs.r + owner.getEnvelope().shinRadius * 0.85;
+        const anklePen = Math.max(0, ankleClear - ankleRes.dist);
+        const ankleTarget = anklePos.clone();
+        if (anklePen > 0.004) {
+          ankleTarget.addScaledVector(pushDir, anklePen * 0.7);
+          ankleTarget.y = Math.max(0.055, ankleTarget.y);
+        }
+
+        const newPole = kneePos.clone().addScaledVector(pushDir, worstPen * 3.0 + 0.22);
+        solveTwoBoneIK(owner, s.limb, ankleTarget, newPole, { maxFlexDeg: 138 });
+
+        // 2. 复测：若脚踝锁在另一侧把大腿强拉穿过骨盆，再适度外推脚踝目标至安全距
+        const oc2 = extractBodyCapsules(owner);
+        const xc2 = extractBodyCapsules(other);
+        const obs2 = worstObs.name === 'pelvis' ? xc2.pelvis : xc2.torso;
+        const recheck = segmentSegmentDistance(oc2[s.capKey].a, oc2[s.capKey].b, obs2.a, obs2.b);
+        const remainPen = oc2[s.capKey].r + obs2.r - recheck.dist - allowedThighOverlap;
+        if (remainPen > 0.006) {
+          const adjAnkle = ankleTarget.clone().addScaledVector(pushDir, remainPen * 1.45);
+          adjAnkle.y = Math.max(0.055, adjAnkle.y);
+          const adjPole = newPole.clone().addScaledVector(pushDir, remainPen * 2.4 + 0.14);
+          solveTwoBoneIK(owner, s.limb, adjAnkle, adjPole, { maxFlexDeg: 138 });
+        }
+      }
+    }
+
+    if (!anyPush) break;
+  }
+}
+
+/**
+ * 统一核心躯干/骨盆 + 大腿胶囊体防穿模推出解算器
+ */
+export function resolveCapsulePushOut(
+  defender: Mannequin,
+  attacker: Mannequin,
+  mode: CollisionMode = 'joint_lock',
+  allowedSkinOverlap = 0.012,
+): void {
+  resolveCoreTorsoCollisions(defender, attacker, mode, allowedSkinOverlap);
+  resolveThighCapsulePushOut(defender, attacker, 0.008);
+  defender.clampToMat(0.002);
+  attacker.clampToMat(0.002);
+}
+
+/**
+ * 双人胶囊体迭代分离求解器（沙盒模式完整版）：
+ * 1. 核心躯干/骨盆/头部按场景主轴推出，确保双 125kg 大体重也不互穿
+ * 2. 大腿胶囊防穿模推出（避免腿部直线穿过对方骨盆/胸腔）
+ * 3. 肢体避让（骑乘受技者双臂 vs 施技者大腿）
+ * 4. 全程保持 y >= 0.002 不穿地
  */
 export function resolveDualCollisions(
   defender: Mannequin,
@@ -133,10 +280,11 @@ export function resolveDualCollisions(
       [dc.head, ac.torso],
       [dc.torso, ac.head],
       [dc.torso, ac.pelvis],
+      [dc.pelvis, ac.torso],
       [dc.head, ac.head],
     ];
-    if (mode === 'standing') {
-      corePairs.push([dc.pelvis, ac.torso], [dc.pelvis, ac.pelvis]);
+    if (mode === 'standing' || mode === 'guard_choke') {
+      corePairs.push([dc.pelvis, ac.pelvis]);
     }
 
     let pushX = 0;
@@ -150,10 +298,8 @@ export function resolveDualCollisions(
       if (pen > 0) {
         if (pen > maxCorePen) maxCorePen = pen;
         if (mode === 'top_pin') {
-          // 压制场景沿 +Y 托起贴合在受技者胸腹表面，不横向推偏
           pushY = Math.max(pushY, pen);
         } else if (mode === 'standing') {
-          // 站立摔跤沿水平 XZ 推开，不把人顶飞离垫面
           let nx = res.normalAB.x;
           let nz = res.normalAB.z;
           const hLen = Math.hypot(nx, nz);
@@ -167,7 +313,6 @@ export function resolveDualCollisions(
           pushX += nx * pen * 0.65;
           pushZ += nz * pen * 0.65;
         } else if (mode === 'guard_choke') {
-          // 裸绞/三角绞：仅沿水平 XZ 分离躯干，防止坐姿/仰卧施技者被推飞离垫面！
           let nx = res.normalAB.x;
           let nz = res.normalAB.z;
           const hLen = Math.hypot(nx, nz);
@@ -181,14 +326,15 @@ export function resolveDualCollisions(
           pushX += nx * pen * 0.72;
           pushZ += nz * pen * 0.72;
         } else {
-          // 关节锁沿最小分离法线温和推离，且限制垂直浮空幅度
-          let nx = res.normalAB.x;
-          let ny = res.normalAB.y * 0.25;
-          let nz = res.normalAB.z;
-          const l = Math.hypot(nx, ny, nz) || 1;
-          pushX += (nx / l) * pen * 0.65;
-          pushY += Math.max(0, (ny / l) * pen * 0.20);
-          pushZ += (nz / l) * pen * 0.65;
+          const nx = res.normalAB.x;
+          const nz = res.normalAB.z;
+          const hLen = Math.hypot(nx, nz);
+          if (hLen < 0.05) {
+            pushX += -pen * 0.65;
+          } else {
+            pushX += (nx / hLen) * pen * 0.68;
+            pushZ += (nz / hLen) * pen * 0.68;
+          }
         }
       }
     }
@@ -197,7 +343,6 @@ export function resolveDualCollisions(
       attacker.translateWorld(pushX, pushY, pushZ);
     }
 
-    // 非核心接触避让：顶视骑乘下受技者手臂防穿施技者大腿
     if (mode === 'top_pin') {
       const defLm = defender.getLandmarks();
       const dC2 = extractBodyCapsules(defender);
@@ -220,7 +365,7 @@ export function resolveDualCollisions(
           }
         }
         if (nudged) {
-          solveLimbIK(
+          solveTwoBoneIK(
             defender,
             limbName,
             wristTarget,
@@ -235,11 +380,20 @@ export function resolveDualCollisions(
 
     if (maxCorePen <= 0.003) break;
   }
+
+  // 大腿胶囊防穿模推出（绕开对方骨盆与胸腔）
+  resolveThighCapsulePushOut(defender, attacker, 0.008);
+  if (mode !== 'top_pin') {
+    const aMin = attacker.getMinGroundY();
+    if (Number.isFinite(aMin) && aMin > 0.002) attacker.translateWorld(0, 0.002 - aMin, 0);
+  }
+  defender.clampToMat(0.002);
+  attacker.clampToMat(0.002);
 }
 
 /**
- * 动画帧专用核心躯干防穿模求解器：
- * 仅分离 torso/head/pelvis 胶囊体（允许 allowedSkinOverlap 贴身压制接触，不反弹、不动手臂以免与 postIK 打架）。
+ * 动画帧专用核心躯干/骨盆防穿模求解器：
+ * 仅分离 torso/head/pelvis 胶囊体（允许 allowedSkinOverlap 贴身压制接触，不动手臂以免与 postIK 打架）。
  */
 export function resolveCoreTorsoCollisions(
   defender: Mannequin,
@@ -256,10 +410,11 @@ export function resolveCoreTorsoCollisions(
       [dc.head, ac.torso],
       [dc.torso, ac.head],
       [dc.torso, ac.pelvis],
+      [dc.pelvis, ac.torso],
       [dc.head, ac.head],
     ];
-    if (mode === 'standing') {
-      corePairs.push([dc.pelvis, ac.torso], [dc.pelvis, ac.pelvis]);
+    if (mode === 'standing' || mode === 'guard_choke') {
+      corePairs.push([dc.pelvis, ac.pelvis]);
     }
 
     let pushX = 0;
@@ -288,13 +443,15 @@ export function resolveCoreTorsoCollisions(
           pushX += nx * pen * 0.7;
           pushZ += nz * pen * 0.7;
         } else {
-          let nx = res.normalAB.x;
-          let ny = res.normalAB.y * 0.22;
-          let nz = res.normalAB.z;
-          const l = Math.hypot(nx, ny, nz) || 1;
-          pushX += (nx / l) * pen * 0.65;
-          pushY += Math.max(0, (ny / l) * pen * 0.18);
-          pushZ += (nz / l) * pen * 0.65;
+          const nx = res.normalAB.x;
+          const nz = res.normalAB.z;
+          const hLen = Math.hypot(nx, nz);
+          if (hLen < 0.05) {
+            pushX += -pen * 0.65;
+          } else {
+            pushX += (nx / hLen) * pen * 0.68;
+            pushZ += (nz / hLen) * pen * 0.68;
+          }
         }
       }
     }
@@ -309,4 +466,3 @@ export function resolveCoreTorsoCollisions(
     if (maxCorePen <= 0.003) break;
   }
 }
-

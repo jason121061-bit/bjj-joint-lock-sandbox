@@ -63,8 +63,8 @@ export class FighterProfilePanel {
           </div>
 
           <div class="fp-tabs" role="tablist">
-            <button type="button" class="fp-tab${this.activeTab === 'user' ? ' is-active' : ''}" data-tab="user" role="tab">我方（白/蓝）</button>
-            <button type="button" class="fp-tab${this.activeTab === 'opponent' ? ' is-active' : ''}" data-tab="opponent" role="tab">对手（青绿）</button>
+            <button type="button" class="fp-tab${this.activeTab === 'user' ? ' is-active' : ''}" data-tab="user" role="tab">我方（珊瑚橙/白）</button>
+            <button type="button" class="fp-tab${this.activeTab === 'opponent' ? ' is-active' : ''}" data-tab="opponent" role="tab">对手（天蓝/深灰）</button>
           </div>
 
           <div class="fp-stamina-box">

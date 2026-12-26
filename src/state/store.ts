@@ -245,6 +245,61 @@ export class AppStore {
     this.emit();
   }
 
+  /** 计算进阶单关节滑块相对当前基线姿势的偏移角，不触发重绘广播 */
+  computeManualOffsetDelta(key: keyof JointAngles, targetDeg: number): number {
+    const sc = this.getScenario();
+    const mechBase = sc.evaluate(this.state.sliderValues, this.state.enabledFulcrums, this.state.gripId, this.state.body);
+    const basePose = sc.computeDualPose(this.state.sliderValues, this.state.enabledFulcrums, mechBase, this.state.body).defender.pose;
+    const baseVal = basePose[key] ?? 0;
+    return targetDeg - baseVal;
+  }
+
+  /** 静默计算实时滑块/体重/精调状态并写入 this.state（不触发 listeners 广播，由单一 rAF 消费） */
+  applyLiveMutationSilent(patch: {
+    sliderValues?: Record<string, number>;
+    body?: BodyParams;
+    manualJointOffsets?: Partial<Record<keyof JointAngles, number>>;
+  }): AppState {
+    this.cancelEscape();
+    const sc = this.getScenario();
+    const nextValues = patch.sliderValues ? { ...patch.sliderValues } : this.state.sliderValues;
+    const nextBody = patch.body ? { ...patch.body } : this.state.body;
+    const nextOffsets = patch.manualJointOffsets ? { ...patch.manualJointOffsets } : this.state.manualJointOffsets;
+
+    let mechanics = sc.evaluate(nextValues, this.state.enabledFulcrums, this.state.gripId, nextBody);
+    const baseDual = sc.computeDualPose(nextValues, this.state.enabledFulcrums, mechanics, nextBody);
+    const { pose: finalDefPose, overRangeCount } = applyManualOffsets(baseDual.defender.pose, nextOffsets);
+
+    if (overRangeCount > 0) {
+      const bumpedStress = Math.min(1, mechanics.jointStress + overRangeCount * 0.14);
+      const bumpedDmg = Math.min(10, Number((mechanics.damage + overRangeCount * 1.2).toFixed(1)));
+      const nextVerdict = bumpedDmg >= 7.2 ? 'over_limit' : mechanics.verdict;
+      mechanics = {
+        ...mechanics,
+        jointStress: bumpedStress,
+        damage: bumpedDmg,
+        verdict: nextVerdict,
+        verdictText: VERDICT_TEXT[nextVerdict],
+        detailNote: `进阶精调已进入红区（${overRangeCount} 处超出常见成年人参考范围，仅作教学示意）。`,
+      };
+    }
+
+    this.state = {
+      ...this.state,
+      sliderValues: nextValues,
+      body: nextBody,
+      manualJointOffsets: nextOffsets,
+      escapeProgress: null,
+      escapeMessage: '',
+      mechanics,
+      dualPose: {
+        defender: { ...baseDual.defender, pose: finalDefPose },
+        attacker: baseDual.attacker,
+      },
+    };
+    return this.state;
+  }
+
   cancelEscape(): void {
     if (this.escapeRafId) {
       cancelAnimationFrame(this.escapeRafId);

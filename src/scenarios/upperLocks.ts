@@ -266,6 +266,20 @@ export const americanaScenario: ScenarioConfig = {
       new THREE.Vector3(defLm.elbowR.x - 0.08, 0.06, defLm.elbowR.z + 0.16),
     );
   },
+  activeLimbs: { defender: ['armR'], attacker: ['armL', 'armR', 'torso'], intensity: 0.72 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const rw = defender.getAnchorWorldPosition('rightWrist');
+    const elbow = defender.getLandmarks().elbowR;
+    const drag = clamp((values.wristDrag ?? 62) / 100, 0, 1);
+    const lift = clamp((values.elbowLift ?? 56) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: rw.x, y: rw.y, z: rw.z }, dir: { x: 0, y: -0.28, z: 0.96 }, length: 0.22 + drag * 0.20, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('wrist_pin')) {
+      arrows.push({ origin: { x: elbow.x, y: elbow.y, z: elbow.z }, dir: { x: -0.1, y: 0.96, z: -0.25 }, length: 0.18 + lift * 0.20, colorHex: 0xf59e0b });
+    }
+    return arrows;
+  },
   computePadLayout(defLm) {
     return [
       {
@@ -580,6 +594,20 @@ export const kimuraScenario: ScenarioConfig = {
         new THREE.Vector3(atkLmG.shoulderL.x - 0.24, atkLmG.chest.y, atkLmG.shoulderL.z),
       );
     }
+  },
+  activeLimbs: { defender: ['armR'], attacker: ['armR', 'armL', 'torso'], intensity: 0.76 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const rw = defender.getAnchorWorldPosition('rightWrist');
+    const back = clamp((values.behindBack ?? 62) / 100, 0, 1);
+    const flare = clamp((values.elbowFlare ?? 56) / 100, 0, 1);
+    const arrows = [
+      { origin: { x: rw.x, y: rw.y, z: rw.z }, dir: { x: 0.22, y: 0.35 - back * 0.5, z: -0.90 }, length: 0.22 + back * 0.24, colorHex: 0xef4444 },
+    ];
+    if (enabledFulcrums.has('fig4_lock')) {
+      const el = defender.getLandmarks().elbowR;
+      arrows.push({ origin: { x: el.x, y: el.y, z: el.z }, dir: { x: -0.82, y: 0.55, z: -0.1 }, length: 0.18 + flare * 0.18, colorHex: 0xf59e0b });
+    }
+    return arrows;
   },
   computePadLayout(defLm) {
     return [

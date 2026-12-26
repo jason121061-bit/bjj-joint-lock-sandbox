@@ -302,6 +302,24 @@ export const doubleLegScenario: ScenarioConfig = {
       new THREE.Vector3(defLm.shoulderL.x + 0.42, defLm.shoulderL.y + 0.06, defLm.shoulderL.z + 0.12),
     );
   },
+  activeLimbs: { defender: ['legR', 'legL'], attacker: ['armR', 'armL', 'torso'], intensity: 0.68 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const pen = clamp((values.penetration ?? 74) / 100, 0, 1);
+    const rk = defender.getAnchorWorldPosition('rightKneePit');
+    const lk = defender.getAnchorWorldPosition('leftKneePit');
+    const ribs = defender.getAnchorWorldPosition('rightRibs');
+    const arrows = [];
+    if (enabledFulcrums.has('knee_cup')) {
+      arrows.push(
+        { origin: { x: rk.x, y: rk.y, z: rk.z }, dir: { x: 0, y: 0.1, z: 1 }, length: 0.22 + pen * 0.18, colorHex: 0x38bdf8 },
+        { origin: { x: lk.x, y: lk.y, z: lk.z }, dir: { x: 0, y: 0.1, z: 1 }, length: 0.22 + pen * 0.18, colorHex: 0x38bdf8 },
+      );
+    }
+    if (enabledFulcrums.has('head_ribs')) {
+      arrows.push({ origin: { x: ribs.x, y: ribs.y, z: ribs.z }, dir: { x: 0.68, y: -0.05, z: -0.73 }, length: 0.24 + pen * 0.16, colorHex: 0xf59e0b });
+    }
+    return arrows;
+  },
   computePadLayout(defLm, _atkLm, sv) {
     const tight = (sv.tightness ?? 76) / 100;
     return [
@@ -623,6 +641,21 @@ export const snapdownBodylockScenario: ScenarioConfig = {
       new THREE.Vector3(atkLm.shoulderR.x, atkLm.shoulderR.y - 0.04, atkLm.shoulderR.z - 0.04),
       new THREE.Vector3(defLm.shoulderL.x + 0.42, defLm.shoulderL.y - 0.04, defLm.shoulderL.z + 0.10),
     );
+  },
+  activeLimbs: { defender: ['head', 'torso'], attacker: ['armL', 'armR', 'torso'], intensity: 0.68 },
+  computeForceArrows(defender, _attacker, values, enabledFulcrums) {
+    const snap = clamp((values.snapForce ?? 74) / 100, 0, 1);
+    const under = clamp((values.underhookDrive ?? 76) / 100, 0, 1);
+    const neckL = defender.getAnchorWorldPosition('neckLeft');
+    const leftRibs = defender.getAnchorWorldPosition('leftRibs');
+    const arrows = [];
+    if (enabledFulcrums.has('collar_tie')) {
+      arrows.push({ origin: { x: neckL.x, y: neckL.y + 0.06, z: neckL.z }, dir: { x: 0, y: -0.92, z: 0.38 }, length: 0.22 + snap * 0.22, colorHex: 0xef4444 });
+    }
+    if (enabledFulcrums.has('underhook_anchor')) {
+      arrows.push({ origin: { x: leftRibs.x, y: leftRibs.y, z: leftRibs.z }, dir: { x: -0.35, y: 0.32, z: -0.88 }, length: 0.22 + under * 0.18, colorHex: 0x38bdf8 });
+    }
+    return arrows;
   },
   computePadLayout(defLm) {
     return [

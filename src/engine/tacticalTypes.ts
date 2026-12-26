@@ -1,5 +1,12 @@
 import type { Mannequin } from '../body/Mannequin';
-import type { CollisionMode, JointAngles, MannequinPlacement, Vec3Tuple } from '../model/types';
+import type {
+  ActiveLimbsConfig,
+  CollisionMode,
+  ForceArrowSpec,
+  JointAngles,
+  MannequinPlacement,
+  Vec3Tuple,
+} from '../model/types';
 
 /** 1. 选手体格、素质与技术阶段 */
 export type SkillStage = 'beginner' | 'intermediate';
@@ -88,6 +95,8 @@ export interface TimelineStep {
   collisionMode: CollisionMode;
   pauseForDecision?: boolean; // true 时播完此步自动暂停并弹出三选一
   cameraTargetY?: number;     // 可选镜头垂直柔跟踪高度（不抢手动旋转视角）
+  activeLimbs?: ActiveLimbsConfig;
+  computeForceArrows?: (defender: Mannequin, attacker: Mannequin) => ForceArrowSpec[];
   keyframe: DualKeyframe;
 }
 

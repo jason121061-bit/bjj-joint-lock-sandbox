@@ -6,30 +6,41 @@ import { insideHeelHookScenario } from '../../scenarios/leglocks';
 import { mountPinScenario } from '../../scenarios/pinning';
 import { americanaScenario, kimuraScenario } from '../../scenarios/upperLocks';
 import { snapdownBodylockScenario } from '../../scenarios/wrestling';
-import type { ScenarioConfig } from '../../model/types';
+import type { ActiveLimbsConfig, ForceArrowSpec, ScenarioConfig } from '../../model/types';
+import { applyClosedGuardIK } from './sceneA_DoubleLegDefense';
 
 const DEFAULT_EVAL_BODY = { attackerKg: 78, defenderKg: 72, flexibility: 'average' as const };
 const CHOKE_NOTICE = '机制主要为双侧颈部血管受压（颈动脉窦为次要因素）。几秒内就可能失去意识，对方拍垫或没反应立刻松开。';
 
-function fromExistingScenario(sc: ScenarioConfig): DualKeyframe {
+function fromExistingScenario(sc: ScenarioConfig): {
+  keyframe: DualKeyframe;
+  activeLimbs?: ActiveLimbsConfig;
+  computeForceArrows?: (d: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['computeForceArrows']>>[0], a: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['computeForceArrows']>>[1]) => ForceArrowSpec[];
+} {
   const vals = Object.fromEntries(sc.sliders.map((s) => [s.id, s.defaultValue]));
   const fulc = new Set(sc.fulcrums.filter((f) => f.defaultEnabled).map((f) => f.id));
   const mech = sc.evaluate(vals, fulc, sc.defaultGripId, DEFAULT_EVAL_BODY);
   const dual = sc.computeDualPose(vals, fulc, mech, DEFAULT_EVAL_BODY);
   return {
-    defender: dual.defender,
-    attacker: dual.attacker,
-    postIK: sc.applyPostPoseIK
-      ? (def, atk, _t, user, opp) => {
-          sc.applyPostPoseIK!(
-            def,
-            atk,
-            vals,
-            fulc,
-            { attackerKg: opp.weightKg, defenderKg: user.weightKg, flexibility: 'average' },
-            null,
-          );
-        }
+    keyframe: {
+      defender: dual.defender,
+      attacker: dual.attacker,
+      postIK: sc.applyPostPoseIK
+        ? (def, atk, _t, user, opp) => {
+            sc.applyPostPoseIK!(
+              def,
+              atk,
+              vals,
+              fulc,
+              { attackerKg: opp.weightKg, defenderKg: user.weightKg, flexibility: 'average' },
+              null,
+            );
+          }
+        : undefined,
+    },
+    activeLimbs: sc.activeLimbs,
+    computeForceArrows: sc.computeForceArrows
+      ? (def, atk) => sc.computeForceArrows!(def, atk, vals, fulc)
       : undefined,
   };
 }
@@ -101,6 +112,86 @@ function makeDefaultOptions(
   ];
 }
 
+const BASE_CUSTOM_VISUALS: Record<
+  string,
+  {
+    activeLimbs: ActiveLimbsConfig;
+    computeForceArrows: NonNullable<TechniqueEntry['introSteps'][0]['computeForceArrows']>;
+  }
+> = {
+  single_leg: {
+    activeLimbs: { defender: ['legR', 'armR'], attacker: ['armR', 'armL', 'torso'], intensity: 0.65 },
+    computeForceArrows: (d) => {
+      const kp = d.getAnchorWorldPosition('rightKneePit');
+      return [{ origin: { x: kp.x, y: kp.y, z: kp.z }, dir: { x: 0, y: 0.65, z: 0.76 }, length: 0.34, colorHex: 0x38bdf8 }];
+    },
+  },
+  closed_guard: {
+    activeLimbs: { defender: ['legR', 'legL', 'armL'], attacker: ['torso'], intensity: 0.65 },
+    computeForceArrows: (_d, a) => {
+      const b = a.getAnchorWorldPosition('lowerBackCenter');
+      return [{ origin: { x: b.x, y: b.y, z: b.z }, dir: { x: 0, y: -0.15, z: -1 }, length: 0.34, colorHex: 0xf96342 }];
+    },
+  },
+  butterfly_guard: {
+    activeLimbs: { defender: ['legR', 'legL', 'armR'], attacker: ['torso'], intensity: 0.65 },
+    computeForceArrows: (_d, a) => {
+      const h = a.getAnchorWorldPosition('hipLeft');
+      return [{ origin: { x: h.x, y: h.y, z: h.z }, dir: { x: 0.3, y: 0.92, z: -0.25 }, length: 0.34, colorHex: 0xf96342 }];
+    },
+  },
+  half_guard: {
+    activeLimbs: { defender: ['legR', 'armR'], attacker: ['torso'], intensity: 0.62 },
+    computeForceArrows: (_d, a) => {
+      const h = a.getAnchorWorldPosition('hipRight');
+      return [{ origin: { x: h.x, y: h.y, z: h.z }, dir: { x: -0.92, y: 0.15, z: -0.35 }, length: 0.34, colorHex: 0xf96342 }];
+    },
+  },
+  turtle: {
+    activeLimbs: { defender: ['armR', 'armL', 'head'], attacker: ['armR', 'armL'], intensity: 0.62 },
+    computeForceArrows: (d) => {
+      const ribs = d.getAnchorWorldPosition('rightRibs');
+      return [{ origin: { x: ribs.x, y: ribs.y + 0.08, z: ribs.z }, dir: { x: 0, y: -1, z: 0 }, length: 0.30, colorHex: 0x38bdf8 }];
+    },
+  },
+  north_south: {
+    activeLimbs: { defender: ['armR', 'armL'], attacker: ['torso', 'armR', 'armL'], intensity: 0.65 },
+    computeForceArrows: (d) => {
+      const c = d.getLimbMidpointWorld('torso');
+      return [{ origin: { x: c.x, y: c.y + 0.08, z: c.z }, dir: { x: 0, y: -1, z: 0 }, length: 0.34, colorHex: 0x38bdf8 }];
+    },
+  },
+  guillotine: {
+    activeLimbs: { defender: ['head'], attacker: ['armR', 'armL'], intensity: 0.78 },
+    computeForceArrows: (d) => {
+      const nL = d.getAnchorWorldPosition('neckLeft');
+      const nR = d.getAnchorWorldPosition('neckRight');
+      return [
+        { origin: { x: nL.x, y: nL.y, z: nL.z }, dir: { x: -0.95, y: 0.25, z: -0.15 }, length: 0.28, colorHex: 0xef4444 },
+        { origin: { x: nR.x, y: nR.y, z: nR.z }, dir: { x: 0.95, y: 0.25, z: -0.15 }, length: 0.28, colorHex: 0xef4444 },
+      ];
+    },
+  },
+  north_south_choke: {
+    activeLimbs: { defender: ['head'], attacker: ['torso', 'armR'], intensity: 0.76 },
+    computeForceArrows: (d) => {
+      const nR = d.getAnchorWorldPosition('neckRight');
+      return [{ origin: { x: nR.x, y: nR.y, z: nR.z }, dir: { x: 0.92, y: -0.35, z: 0.15 }, length: 0.30, colorHex: 0xef4444 }];
+    },
+  },
+  arm_triangle: {
+    activeLimbs: { defender: ['head', 'armR'], attacker: ['armL', 'torso'], intensity: 0.78 },
+    computeForceArrows: (d) => {
+      const nL = d.getAnchorWorldPosition('neckLeft');
+      const nR = d.getAnchorWorldPosition('neckRight');
+      return [
+        { origin: { x: nL.x, y: nL.y, z: nL.z }, dir: { x: -0.95, y: -0.1, z: -0.25 }, length: 0.28, colorHex: 0xef4444 },
+        { origin: { x: nR.x, y: nR.y, z: nR.z }, dir: { x: 0.95, y: -0.1, z: -0.25 }, length: 0.28, colorHex: 0xef4444 },
+      ];
+    },
+  },
+};
+
 function makeBaseEntry(params: {
   id: string;
   category: TechniqueCategory;
@@ -114,10 +205,13 @@ function makeBaseEntry(params: {
   cameraTargetY: number;
   defaultCamera: TechniqueEntry['defaultCamera'];
   keyframe: DualKeyframe;
+  activeLimbs?: ActiveLimbsConfig;
+  computeForceArrows?: TechniqueEntry['introSteps'][0]['computeForceArrows'];
   options: DefenseOptionSpec[];
   isChoke?: boolean;
   linkedFullSceneId?: string;
 }): TechniqueEntry {
+  const fallback = BASE_CUSTOM_VISUALS[params.id];
   return {
     id: params.id,
     category: params.category,
@@ -140,6 +234,8 @@ function makeBaseEntry(params: {
         durationSec: 0.8,
         collisionMode: params.collisionMode,
         cameraTargetY: params.cameraTargetY,
+        activeLimbs: params.activeLimbs ?? fallback?.activeLimbs,
+        computeForceArrows: params.computeForceArrows ?? fallback?.computeForceArrows,
         keyframe: params.keyframe,
       },
     ],
@@ -198,7 +294,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'standing',
     cameraTargetY: 0.84,
     defaultCamera: { position: { x: -2.42, y: 1.65, z: 2.15 }, target: { x: 0, y: 0.86, z: 0 } },
-    keyframe: fromExistingScenario(snapdownBodylockScenario),
+    ...fromExistingScenario(snapdownBodylockScenario),
     options: makeDefaultOptions('抢腋下钩并后撤沉髋', '贴髋尝试反别腿互摔', '双脚并拢直背硬拉', undefined, 'back_control'),
   }),
 
@@ -223,19 +319,20 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
           hipFlexR: 92, hipAbductR: -24, kneeFlexR: 92,
           hipFlexL: 92, hipAbductL: 24, kneeFlexL: 92,
         }),
-        offset: { x: 0, y: 0, z: -0.22 },
+        offset: { x: 0, y: 0, z: -0.16 },
         groundMode: 'mat',
       },
       attacker: {
         pose: createBasePose({
           pelvisTilt: 112, pelvisTurn: 180, spineFlex: 18,
           shoulderFlexR: 48, elbowFlexR: 56, shoulderFlexL: 48, elbowFlexL: 56,
-          hipFlexR: 92, hipAbductR: -18, kneeFlexR: 110,
-          hipFlexL: 92, hipAbductL: 18, kneeFlexL: 110,
+          hipFlexR: 92, hipAbductR: -18, kneeFlexR: 110, ankleFlexR: -68,
+          hipFlexL: 92, hipAbductL: 18, kneeFlexL: 110, ankleFlexL: -68,
         }),
-        offset: { x: 0, y: 0, z: 0.16 },
+        offset: { x: 0, y: 0, z: 0.10 },
         groundMode: 'mat',
       },
+      postIK: applyClosedGuardIK,
     },
     options: makeDefaultOptions('双膝内收控头腕破重心', '开脚威胁三角/花扫', '双脚松开仰躺休息', 'triangle', 'side_control'),
   }),
@@ -357,7 +454,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'top_pin',
     cameraTargetY: 0.34,
     defaultCamera: { position: { x: -2.4, y: 1.72, z: 2.08 }, target: { x: 0, y: 0.32, z: -0.05 } },
-    keyframe: fromExistingScenario(mountPinScenario),
+    ...fromExistingScenario(mountPinScenario),
     options: makeDefaultOptions('屈肘贴肋 + 侧身虾行插膝回半防', '封住同侧手腕和脚再起桥翻身', '伸直双臂顶胸口乱推', 'half_guard', 'armbar'),
   }),
   makeBaseEntry({
@@ -407,7 +504,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'guard_choke',
     cameraTargetY: 0.56,
     defaultCamera: { position: { x: -2.05, y: 1.56, z: 2.02 }, target: { x: 0, y: 0.62, z: -0.05 } },
-    keyframe: fromExistingScenario(rncScenario),
+    ...fromExistingScenario(rncScenario),
     options: makeDefaultOptions('死收下巴 + 双手控绞臂并滑背贴垫', '尝试扒开对手下半身脚钩', '挺胸抬头往后硬顶', undefined, 'rnc'),
   }),
 
@@ -424,7 +521,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'top_pin',
     cameraTargetY: 0.28,
     defaultCamera: { position: { x: -2.35, y: 1.72, z: 2.02 }, target: { x: -0.24, y: 0.28, z: -0.18 } },
-    keyframe: fromExistingScenario(americanaScenario),
+    ...fromExistingScenario(americanaScenario),
     linkedFullSceneId: 'side_control',
     options: makeDefaultOptions('双手互扣护腕 + 屈肘贴肋虾行', '借汗水尝试向外微拉手腕', '背向翻身躲避疼痛', 'half_guard', 'back_control'),
   }),
@@ -440,7 +537,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'top_pin',
     cameraTargetY: 0.30,
     defaultCamera: { position: { x: -2.35, y: 1.72, z: 2.08 }, target: { x: -0.22, y: 0.34, z: -0.1 } },
-    keyframe: fromExistingScenario(kimuraScenario),
+    ...fromExistingScenario(kimuraScenario),
     options: makeDefaultOptions('双手抓大腿/裤腰锁定肩角防拉背', '顺势前滚抢反制位', '放松手臂让手腕脱离身体', undefined, 'armbar'),
   }),
   makeBaseEntry({
@@ -455,7 +552,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'joint_lock',
     cameraTargetY: 0.38,
     defaultCamera: { position: { x: 1.75, y: 1.82, z: 2.1 }, target: { x: -0.22, y: 0.36, z: -0.34 } },
-    keyframe: fromExistingScenario(armbarScenario),
+    ...fromExistingScenario(armbarScenario),
     options: makeDefaultOptions('双手紧抱 + 转拇指并顺势往头侧翻堆压', '纯靠肱二头肌硬扛拉回', '慌乱往后硬抽直臂', 'side_control', undefined),
   }),
   makeBaseEntry({
@@ -471,7 +568,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'guard_choke',
     cameraTargetY: 0.62,
     defaultCamera: { position: { x: -2.05, y: 1.62, z: 2.02 }, target: { x: 0, y: 0.62, z: -0.05 } },
-    keyframe: fromExistingScenario(rncScenario),
+    ...fromExistingScenario(rncScenario),
     options: makeDefaultOptions('二控一扯下绞臂 + 下巴埋胸滑背贴垫', '快速拧头试图钻开肘窝', '用单手硬掰对方二头肌', undefined, undefined),
   }),
   makeBaseEntry({
@@ -557,7 +654,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'guard_choke',
     cameraTargetY: 0.48,
     defaultCamera: { position: { x: -2.25, y: 1.68, z: 2.15 }, target: { x: 0, y: 0.50, z: 0.02 } },
-    keyframe: fromExistingScenario(triangleScenario),
+    ...fromExistingScenario(triangleScenario),
     options: makeDefaultOptions('外侧手顶髋 + 抬头挺背堆压破扣踝', '抱紧对方双腿向后拖步拉距', '顺势往被困手臂一侧低头栽倒', 'side_control', undefined),
   }),
   makeBaseEntry({
@@ -608,7 +705,7 @@ export const BASE_POSE_ENTRIES: TechniqueEntry[] = [
     collisionMode: 'joint_lock',
     cameraTargetY: 0.34,
     defaultCamera: { position: { x: 1.85, y: 1.62, z: 2.18 }, target: { x: -0.22, y: 0.34, z: 0.44 } },
-    keyframe: fromExistingScenario(insideHeelHookScenario),
+    ...fromExistingScenario(insideHeelHookScenario),
     options: makeDefaultOptions('把脚掌踩实垫面「穿靴子」+ 推掉对手外脚清膝线', '顺对手扭转方向早期轻滚卸力', '膝线被锁死后猛力反向抽腿', undefined, undefined),
   }),
 ];

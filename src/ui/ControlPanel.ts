@@ -261,8 +261,16 @@ export class ControlPanel {
     this.defVal = weightWrap.querySelector('#val-def-kg');
     this.atkInput!.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
     this.defInput!.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
-    this.atkInput!.addEventListener('input', () => this.cb.onAttackerKg(Number(this.atkInput!.value)));
-    this.defInput!.addEventListener('input', () => this.cb.onDefenderKg(Number(this.defInput!.value)));
+    this.atkInput!.addEventListener('input', () => {
+      const val = Number(this.atkInput!.value);
+      if (this.atkVal) this.atkVal.textContent = `${val} kg`;
+      this.cb.onAttackerKg(val);
+    });
+    this.defInput!.addEventListener('input', () => {
+      const val = Number(this.defInput!.value);
+      if (this.defVal) this.defVal.textContent = `${val} kg`;
+      this.cb.onDefenderKg(val);
+    });
     gripCard.appendChild(weightWrap);
 
     const flexLabel = document.createElement('div');
@@ -425,7 +433,12 @@ export class ControlPanel {
       input.value = String(Math.round(curVal));
       input.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
       input.addEventListener('input', () => {
-        this.cb.onAdvJointChange(s.key, Number(input.value));
+        const cur = Number(input.value);
+        const outOfRange = cur < s.greenMin || cur > s.greenMax;
+        valEl.textContent = outOfRange ? `${cur}${s.unit}（超界）` : `${cur}${s.unit}`;
+        valEl.style.color = outOfRange ? '#dc2626' : '#15803d';
+        block.classList.toggle('is-overrange', outOfRange);
+        this.cb.onAdvJointChange(s.key, cur);
       });
       track.appendChild(input);
 
@@ -436,6 +449,37 @@ export class ControlPanel {
       block.append(top, romBar, track, hints);
       this.advSlidersHost.appendChild(block);
       this.advInputs.set(s.key, { input, valEl, block });
+    }
+  }
+
+  /** rAF 节流轻刷新：跳过当前正在拖动的 input，仅更新说明文字与非焦点数值 */
+  syncReadoutsOnly(sc: ScenarioConfig, state: AppState): void {
+    const active = document.activeElement;
+    for (const [id, input] of this.sliderInputs) {
+      if (active === input) continue;
+      const def = this.sliderDefs.get(id)!;
+      const val = state.sliderValues[id] ?? def.defaultValue;
+      if (Number(input.value) !== Math.round(val)) input.value = String(val);
+      const lbl = this.sliderValues.get(id);
+      if (lbl) lbl.textContent = this.formatVal(def, val);
+    }
+    if (active !== this.atkInput && this.atkVal) this.atkVal.textContent = `${state.body.attackerKg} kg`;
+    if (active !== this.defInput && this.defVal) this.defVal.textContent = `${state.body.defenderKg} kg`;
+    if (this.detailNoteEl) this.detailNoteEl.textContent = state.mechanics.detailNote;
+    if (this.escapeMsgEl) {
+      this.escapeMsgEl.textContent =
+        state.escapeMessage || (state.mechanics.canEscape ? sc.escapeOpenDesc : sc.escapeBlockedDesc);
+    }
+    const advGroup = ADV_PART_SLIDERS[state.selectedAdvPart];
+    for (const s of advGroup.sliders) {
+      const entry = this.advInputs.get(s.key);
+      if (!entry || active === entry.input) continue;
+      const cur = Math.round(state.dualPose.defender.pose[s.key] ?? 0);
+      if (Number(entry.input.value) !== cur) entry.input.value = String(cur);
+      const outOfRange = cur < s.greenMin || cur > s.greenMax;
+      entry.valEl.textContent = outOfRange ? `${cur}${s.unit}（超界）` : `${cur}${s.unit}`;
+      entry.valEl.style.color = outOfRange ? '#dc2626' : '#15803d';
+      entry.block.classList.toggle('is-overrange', outOfRange);
     }
   }
 

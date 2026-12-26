@@ -63,6 +63,34 @@ export type CollisionMode = 'standing' | 'top_pin' | 'guard_choke' | 'joint_lock
 
 export type LimbName = 'armR' | 'armL' | 'legR' | 'legL';
 
+export type ActiveLimbId = 'torso' | 'head' | 'armR' | 'armL' | 'legR' | 'legL';
+
+export type AnchorName =
+  | 'leftRibs'
+  | 'rightRibs'
+  | 'leftKneePit'
+  | 'rightKneePit'
+  | 'leftWrist'
+  | 'rightWrist'
+  | 'lowerBackCenter'
+  | 'neckLeft'
+  | 'neckRight'
+  | 'hipLeft'
+  | 'hipRight';
+
+export interface ActiveLimbsConfig {
+  defender?: ActiveLimbId[];
+  attacker?: ActiveLimbId[];
+  intensity?: number; // 0..1，默认 0.55
+}
+
+export interface ForceArrowSpec {
+  origin: Vec3Tuple;
+  dir: Vec3Tuple;
+  length?: number;    // 默认 0.34m
+  colorHex?: number;  // 默认 0xf59e0b
+}
+
 export interface Vec3Tuple {
   x: number;
   y: number;
@@ -298,6 +326,13 @@ export interface ScenarioConfig {
     body: BodyParams,
     escapeProgress: EscapeProgress | null,
   ) => void;
+  activeLimbs?: ActiveLimbsConfig;
+  computeForceArrows?: (
+    defender: Mannequin,
+    attacker: Mannequin,
+    values: Record<string, number>,
+    enabledFulcrums: ReadonlySet<string>,
+  ) => ForceArrowSpec[];
   computePadLayout: (
     defenderLm: WorldLandmarks,
     attackerLm: WorldLandmarks,

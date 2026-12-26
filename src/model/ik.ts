@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Mannequin } from '../body/Mannequin';
-import type { LimbName } from './types';
+import type { AnchorName, LimbName } from './types';
 
 const DEG = Math.PI / 180;
 
@@ -8,21 +8,43 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+export interface TwoBoneIKOptions {
+  weight?: number;     // 0..1，默认 1（<1 时与当前 FK 四元数球面插值）
+  minFlexDeg?: number; // 默认 4
+  maxFlexDeg?: number; // 默认 142
+}
+
+export interface TwoBoneIKResult {
+  midWorld: THREE.Vector3;
+  endWorld: THREE.Vector3;
+  reachedError: number;
+}
+
 /**
- * 解析双骨逆运动学求解器（IK）：
+ * 标准解析 Two-Bone IK 求解器（支持 Pole Vector 极向量与权重融合）：
  * - Arms: 弯肘方向为局部 +Z（mid.rotation.x = -bendRad）
- * - Legs: 弯膝方向为局部 -Z，髌骨朝向极向量 poleWorld（mid.rotation.x = +bendRad）
- * 直接反算 upper.quaternion 与 mid.rotation.x，让手掌/脚踝/膝窝真实贴合目标世界坐标点。
+ * - Legs: 弯膝方向为局部 -Z，髌骨严格朝向 poleWorld 投影方向（mid.rotation.x = +bendRad）
  */
-export function solveLimbIK(
+export function solveTwoBoneIK(
   mannequin: Mannequin,
   limb: LimbName,
   targetWorld: THREE.Vector3,
   poleWorld: THREE.Vector3,
-  maxFlexDeg = 142,
-): void {
+  options: TwoBoneIKOptions = {},
+): TwoBoneIKResult {
+  const weight = clamp(options.weight ?? 1, 0, 1);
+  const minFlexDeg = options.minFlexDeg ?? 4;
+  const maxFlexDeg = options.maxFlexDeg ?? 142;
+
   mannequin.root.updateMatrixWorld(true);
   const chain = mannequin.getLimbChain(limb);
+
+  if (weight <= 0.001) {
+    const midWorld = chain.mid.getWorldPosition(new THREE.Vector3());
+    const endWorld = chain.end.getWorldPosition(new THREE.Vector3());
+    return { midWorld, endWorld, reachedError: endWorld.distanceTo(targetWorld) };
+  }
+
   const A = chain.upper.getWorldPosition(new THREE.Vector3());
   const parentQ = chain.parent.getWorldQuaternion(new THREE.Quaternion());
   const L1 = chain.L1;
@@ -30,9 +52,9 @@ export function solveLimbIK(
 
   const toTarget = targetWorld.clone().sub(A);
   const rawDist = toTarget.length();
-  const dir = rawDist > 1e-5 ? toTarget.clone().multiplyScalar(1 / rawDist) : new THREE.Vector3(0, -1, 0);
+  const dir = rawDist > 1e-4 ? toTarget.clone().multiplyScalar(1 / rawDist) : new THREE.Vector3(0, -1, 0);
 
-  const minDist = Math.abs(L1 - L2) + 0.032;
+  const minDist = Math.abs(L1 - L2) + 0.030;
   const maxDist = (L1 + L2) * 0.992;
   const dist = clamp(rawDist, minDist, maxDist);
 
@@ -40,25 +62,24 @@ export function solveLimbIK(
   const cosAlpha = clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
   const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
   const cosInner = clamp((L1 * L1 + L2 * L2 - dist * dist) / (2 * L1 * L2), -1, 1);
-  const maxRad = maxFlexDeg * DEG;
-  const bendRad = clamp(Math.PI - Math.acos(cosInner), 0.05, maxRad);
+  const bendRad = clamp(Math.PI - Math.acos(cosInner), minFlexDeg * DEG, maxFlexDeg * DEG);
 
-  // 将极向量投影到垂直于 dir 的平面
+  // 将极向量投影到垂直于 dir 的平面，强制约束肘/膝弯曲朝向
   const toPole = poleWorld.clone().sub(A);
   const bendNormal = toPole.clone().addScaledVector(dir, -toPole.dot(dir));
-  if (bendNormal.lengthSq() < 1e-6) {
+  if (bendNormal.lengthSq() < 1e-4) {
     bendNormal.set(0, 1, 0).addScaledVector(dir, -dir.y);
-    if (bendNormal.lengthSq() < 1e-6) bendNormal.set(1, 0, 0).addScaledVector(dir, -dir.x);
+    if (bendNormal.lengthSq() < 1e-4) bendNormal.set(1, 0, 0).addScaledVector(dir, -dir.x);
   }
   bendNormal.normalize();
 
-  const midWorld = A.clone()
+  const desiredMid = A.clone()
     .addScaledVector(dir, L1 * cosAlpha)
     .addScaledVector(bendNormal, L1 * sinAlpha);
   const adjTarget = A.clone().addScaledVector(dir, dist);
 
-  const uDir = midWorld.clone().sub(A).normalize();
-  const lDir = adjTarget.clone().sub(midWorld).normalize();
+  const uDir = desiredMid.clone().sub(A).normalize();
+  const lDir = adjTarget.clone().sub(desiredMid).normalize();
 
   // 骨骼局部 -Y 指向远端 => yAxis = -uDir
   const yAxis = uDir.clone().negate();
@@ -70,22 +91,66 @@ export function solveLimbIK(
   } else {
     // 手臂弯折向局部 +Z，故 zAxis 指向前臂在垂直面上的投影
     zAxis = lDir.clone().addScaledVector(uDir, -lDir.dot(uDir));
-    if (zAxis.lengthSq() < 1e-6) zAxis = bendNormal.clone().negate();
+    if (zAxis.lengthSq() < 1e-4) zAxis = bendNormal.clone().negate();
   }
-  if (zAxis.lengthSq() < 1e-6) zAxis.set(0, 0, 1).addScaledVector(yAxis, -yAxis.z);
+  if (zAxis.lengthSq() < 1e-4) zAxis.set(0, 0, 1).addScaledVector(yAxis, -yAxis.z);
   zAxis.normalize();
 
   const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis);
-  if (xAxis.lengthSq() < 1e-6) xAxis.set(1, 0, 0);
+  if (xAxis.lengthSq() < 1e-4) xAxis.set(1, 0, 0);
   xAxis.normalize();
   zAxis.crossVectors(xAxis, yAxis).normalize();
 
   const upperWorldQ = new THREE.Quaternion().setFromRotationMatrix(
     new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis),
   );
-  chain.upper.quaternion.copy(parentQ.clone().invert().multiply(upperWorldQ));
-  chain.mid.rotation.set(chain.isLeg ? bendRad : -bendRad, 0, 0);
+  const targetUpperQ = parentQ.clone().invert().multiply(upperWorldQ);
+  const targetMidQ = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(chain.isLeg ? bendRad : -bendRad, 0, 0, 'XYZ'),
+  );
+
+  if (weight >= 0.999) {
+    chain.upper.quaternion.copy(targetUpperQ);
+    chain.mid.quaternion.copy(targetMidQ);
+  } else {
+    chain.upper.quaternion.slerp(targetUpperQ, weight);
+    chain.mid.quaternion.slerp(targetMidQ, weight);
+  }
+
   mannequin.root.updateMatrixWorld(true);
+  const midWorld = chain.mid.getWorldPosition(new THREE.Vector3());
+  const endWorld = chain.end.getWorldPosition(new THREE.Vector3());
+  return {
+    midWorld,
+    endWorld,
+    reachedError: endWorld.distanceTo(targetWorld),
+  };
+}
+
+/** 将施技者/受技者某条肢体的末端直接锚定到另一方具名 Anchor 上 */
+export function solveLimbToAnchor(
+  actor: Mannequin,
+  limb: LimbName,
+  targetMannequin: Mannequin,
+  anchorName: AnchorName,
+  poleWorld: THREE.Vector3,
+  offsetWorld?: THREE.Vector3,
+  options?: TwoBoneIKOptions,
+): TwoBoneIKResult {
+  const targetPos = targetMannequin.getAnchorWorldPosition(anchorName, new THREE.Vector3(), true);
+  if (offsetWorld) targetPos.add(offsetWorld);
+  return solveTwoBoneIK(actor, limb, targetPos, poleWorld, options);
+}
+
+/** 向后兼容包装函数（供原有 11 个沙盒场景调用） */
+export function solveLimbIK(
+  mannequin: Mannequin,
+  limb: LimbName,
+  targetWorld: THREE.Vector3,
+  poleWorld: THREE.Vector3,
+  maxFlexDeg = 142,
+): void {
+  solveTwoBoneIK(mannequin, limb, targetWorld, poleWorld, { maxFlexDeg });
 }
 
 /**
