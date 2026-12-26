@@ -1,0 +1,56 @@
+import { describeThumbAngle, mapStage1SlidersToPose } from '../model/kinematics';
+import type { ScenarioConfig } from '../model/types';
+
+export const stage1Foundation: ScenarioConfig = {
+  id: 'stage1-foundation',
+  name: '第一阶段：地基验收',
+  shortLabel: '地基验收',
+  subtitle: '检验人偶正反/左右辨识、视角手势隔离与独立滚动',
+  sliders: [
+    {
+      id: 'sitUp',
+      label: '躺姿 ↔ 坐姿切换',
+      min: 0,
+      max: 100,
+      step: 1,
+      defaultValue: 25,
+      unit: '%',
+      leftHint: '仰卧平躺（看前胸暖白）',
+      rightHint: '屈膝坐起（看后背深灰）',
+      description: '验证上身抬起与双腿自然屈膝贴地，不穿地不飞天。',
+    },
+    {
+      id: 'elbowFlexR',
+      label: '右肘弯曲测试',
+      min: 0,
+      max: 135,
+      step: 1,
+      defaultValue: 35,
+      unit: '°',
+      leftHint: '伸直 0°',
+      rightHint: '弯曲 135°',
+      description: '观察雾灰色右臂与深炭灰肘球铰在弯曲时无缝衔接。',
+    },
+    {
+      id: 'forearmTwistR',
+      label: '右前臂转拇指测试',
+      min: -80,
+      max: 80,
+      step: 1,
+      defaultValue: 0,
+      unit: '°',
+      leftHint: '拇指朝内 -80°',
+      rightHint: '拇指朝外 +80°',
+      description: '仅转动前臂与立体大拇指，肘部铰链不跟着歪。',
+      formatValue: (v) => `${v > 0 ? '+' : ''}${Math.round(v)}° ${describeThumbAngle(v)}`,
+    },
+  ],
+  cameras: {
+    iso: { position: { x: -2.28, y: 1.66, z: 2.38 }, target: { x: 0.0, y: 0.46, z: 0.06 } },
+    front: { position: { x: 0.0, y: 1.06, z: 2.95 }, target: { x: 0.0, y: 0.44, z: 0.04 } },
+    side: { position: { x: -3.25, y: 0.92, z: 0.08 }, target: { x: 0.0, y: 0.48, z: 0.04 } },
+    top: { position: { x: 0.0, y: 3.05, z: 0.35 }, target: { x: 0.0, y: 0.22, z: 0.06 } },
+    closeup: { position: { x: -0.95, y: 0.88, z: 0.98 }, target: { x: -0.28, y: 0.44, z: -0.02 } },
+  },
+  computePose: mapStage1SlidersToPose,
+};
