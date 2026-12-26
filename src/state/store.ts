@@ -1,22 +1,81 @@
 import type {
+  AdvancedPartId,
+  AnatomyLayerState,
+  BiArticularMuscleId,
   BodyParams,
+  DualScenePose,
   FlexibilityLevel,
   JointAngles,
   MechanicsOutput,
   ScenarioConfig,
+  Vec3Tuple,
 } from '../model/types';
+import { VERDICT_TEXT } from '../model/types';
 import { getScenarioById } from '../scenarios';
+
+export interface AdvJointSliderSpec {
+  key: keyof JointAngles;
+  label: string;
+  min: number;
+  max: number;
+  greenMin: number;
+  greenMax: number;
+  unit: string;
+}
+
+export const ADV_PART_SLIDERS: Record<AdvancedPartId, { label: string; sliders: AdvJointSliderSpec[] }> = {
+  elbow_forearm: {
+    label: '右肘与前臂',
+    sliders: [
+      { key: 'elbowFlexR', label: '右肘屈曲角', min: -18, max: 165, greenMin: 0, greenMax: 150, unit: '°' },
+      { key: 'forearmTwistR', label: '前臂旋前/旋后', min: -105, max: 105, greenMin: -80, greenMax: 80, unit: '°' },
+    ],
+  },
+  shoulder: {
+    label: '右肩',
+    sliders: [
+      { key: 'shoulderFlexR', label: '肩前屈/后伸', min: -35, max: 170, greenMin: 0, greenMax: 160, unit: '°' },
+      { key: 'shoulderTwistR', label: '肩外旋(-)/内旋(+)', min: -115, max: 95, greenMin: -90, greenMax: 70, unit: '°' },
+    ],
+  },
+  hip: {
+    label: '右髋',
+    sliders: [
+      { key: 'hipFlexR', label: '右髋屈曲角', min: -25, max: 140, greenMin: 0, greenMax: 120, unit: '°' },
+      { key: 'hipTwistR', label: '髋旋内/旋外', min: -65, max: 65, greenMin: -45, greenMax: 45, unit: '°' },
+    ],
+  },
+  knee_shin: {
+    label: '右膝与小腿',
+    sliders: [
+      { key: 'kneeFlexR', label: '右膝屈曲角', min: -18, max: 150, greenMin: 0, greenMax: 135, unit: '°' },
+      { key: 'tibiaTwistR', label: '小腿相对大腿旋转', min: -35, max: 52, greenMin: -12, greenMax: 22, unit: '°' },
+    ],
+  },
+  neck_spine: {
+    label: '颈与脊柱',
+    sliders: [
+      { key: 'neckTurn', label: '颈部左右扭转', min: -78, max: 78, greenMin: -58, greenMax: 58, unit: '°' },
+      { key: 'spineFlex', label: '脊柱前屈/后伸', min: -25, max: 62, greenMin: -10, greenMax: 45, unit: '°' },
+    ],
+  },
+};
 
 export interface AppState {
   scenarioId: string;
+  showAttacker: boolean;
   sliderValues: Record<string, number>;
   enabledFulcrums: Set<string>;
   gripId: string;
   body: BodyParams;
-  pose: JointAngles;
+  dualPose: DualScenePose;
   mechanics: MechanicsOutput;
   isEscaping: boolean;
   escapeMessage: string;
+  manualJointOffsets: Partial<Record<keyof JointAngles, number>>;
+  selectedAdvPart: AdvancedPartId;
+  anatomyLayers: AnatomyLayerState;
+  focusedMuscle: BiArticularMuscleId | null;
 }
 
 type Listener = (state: AppState) => void;
@@ -33,30 +92,70 @@ function buildDefaultFulcrums(sc: ScenarioConfig): Set<string> {
   return set;
 }
 
+function applyManualOffsets(
+  pose: JointAngles,
+  offsets: Partial<Record<keyof JointAngles, number>>,
+): { pose: JointAngles; overRangeCount: number } {
+  const out: JointAngles = { ...pose };
+  for (const [k, delta] of Object.entries(offsets)) {
+    const key = k as keyof JointAngles;
+    if (typeof delta === 'number' && delta !== 0) {
+      out[key] = (out[key] ?? 0) + delta;
+    }
+  }
+  let overRangeCount = 0;
+  for (const group of Object.values(ADV_PART_SLIDERS)) {
+    for (const s of group.sliders) {
+      const hasOffset = Math.abs(offsets[s.key] ?? 0) > 0.5;
+      const cur = out[s.key] ?? 0;
+      if (hasOffset && (cur < s.greenMin || cur > s.greenMax)) overRangeCount += 1;
+    }
+  }
+  return { pose: out, overRangeCount };
+}
+
+function addOffsetDelta(base: Vec3Tuple, delta?: Partial<Vec3Tuple>): Vec3Tuple {
+  if (!delta) return base;
+  return {
+    x: base.x + (delta.x ?? 0),
+    y: base.y + (delta.y ?? 0),
+    z: base.z + (delta.z ?? 0),
+  };
+}
+
 export class AppStore {
   private state: AppState;
   private listeners = new Set<Listener>();
   private escapeRafId = 0;
 
-  constructor(initialScenarioId = 'armbar') {
+  constructor(initialScenarioId = 'double_leg') {
     const sc = getScenarioById(initialScenarioId);
     const sliderValues = buildDefaultValues(sc);
     const enabledFulcrums = buildDefaultFulcrums(sc);
     const body: BodyParams = { attackerKg: 70, defenderKg: 75, flexibility: 'average' };
     const gripId = sc.defaultGripId;
     const mechanics = sc.evaluate(sliderValues, enabledFulcrums, gripId, body);
-    const pose = sc.computePose(sliderValues, enabledFulcrums, mechanics);
+    const dualPose = sc.computeDualPose(sliderValues, enabledFulcrums, mechanics);
 
     this.state = {
       scenarioId: sc.id,
+      showAttacker: sc.defaultShowAttacker,
       sliderValues,
       enabledFulcrums,
       gripId,
       body,
-      pose,
+      dualPose,
       mechanics,
       isEscaping: false,
       escapeMessage: '',
+      manualJointOffsets: {},
+      selectedAdvPart: 'elbow_forearm',
+      anatomyLayers: {
+        primaryTissue: true,
+        biArticularMuscles: false,
+        fasciaChains: false,
+      },
+      focusedMuscle: null,
     };
   }
 
@@ -74,16 +173,60 @@ export class AppStore {
     return () => this.listeners.delete(listener);
   }
 
-  private recompute(partial: Partial<AppState>, poseOverlay?: Partial<JointAngles>): void {
-    const sc = this.getScenario();
+  private recompute(
+    partial: Partial<AppState>,
+    overlay?: {
+      defenderPose?: Partial<JointAngles>;
+      attackerPose?: Partial<JointAngles>;
+      defenderOffsetDelta?: Partial<Vec3Tuple>;
+      attackerOffsetDelta?: Partial<Vec3Tuple>;
+    },
+  ): void {
+    const sc = getScenarioById(partial.scenarioId ?? this.state.scenarioId);
     const nextValues = partial.sliderValues ?? this.state.sliderValues;
     const nextFulcrums = partial.enabledFulcrums ?? this.state.enabledFulcrums;
     const nextGrip = partial.gripId ?? this.state.gripId;
     const nextBody = partial.body ?? this.state.body;
+    const nextOffsets = partial.manualJointOffsets ?? this.state.manualJointOffsets;
 
-    const mechanics = sc.evaluate(nextValues, nextFulcrums, nextGrip, nextBody);
-    const basePose = sc.computePose(nextValues, nextFulcrums, mechanics);
-    const pose = poseOverlay ? { ...basePose, ...poseOverlay } : basePose;
+    let mechanics = sc.evaluate(nextValues, nextFulcrums, nextGrip, nextBody);
+    const baseDual = sc.computeDualPose(nextValues, nextFulcrums, mechanics);
+
+    const defCombined = overlay?.defenderPose
+      ? { ...baseDual.defender.pose, ...overlay.defenderPose }
+      : baseDual.defender.pose;
+    const atkCombined = overlay?.attackerPose
+      ? { ...baseDual.attacker.pose, ...overlay.attackerPose }
+      : baseDual.attacker.pose;
+
+    const { pose: finalDefPose, overRangeCount } = applyManualOffsets(defCombined, nextOffsets);
+
+    if (overRangeCount > 0) {
+      const bumpedStress = Math.min(1, mechanics.jointStress + overRangeCount * 0.14);
+      const bumpedDmg = Math.min(10, Number((mechanics.damage + overRangeCount * 1.2).toFixed(1)));
+      const nextVerdict = bumpedDmg >= 7.2 ? 'over_limit' : mechanics.verdict;
+      mechanics = {
+        ...mechanics,
+        jointStress: bumpedStress,
+        damage: bumpedDmg,
+        verdict: nextVerdict,
+        verdictText: VERDICT_TEXT[nextVerdict],
+        detailNote: `进阶精调已进入红区（${overRangeCount} 处超出常见成年人参考范围，仅作教学示意）。`,
+      };
+    }
+
+    const dualPose: DualScenePose = {
+      defender: {
+        ...baseDual.defender,
+        pose: finalDefPose,
+        offset: addOffsetDelta(baseDual.defender.offset, overlay?.defenderOffsetDelta),
+      },
+      attacker: {
+        ...baseDual.attacker,
+        pose: atkCombined,
+        offset: addOffsetDelta(baseDual.attacker.offset, overlay?.attackerOffsetDelta),
+      },
+    };
 
     this.state = {
       ...this.state,
@@ -92,8 +235,9 @@ export class AppStore {
       enabledFulcrums: nextFulcrums,
       gripId: nextGrip,
       body: nextBody,
+      manualJointOffsets: nextOffsets,
       mechanics,
-      pose,
+      dualPose,
     };
     this.emit();
   }
@@ -124,19 +268,23 @@ export class AppStore {
     this.recompute({ enabledFulcrums: next, escapeMessage: '' });
   }
 
+  toggleShowAttacker(): void {
+    this.recompute({ showAttacker: !this.state.showAttacker });
+  }
+
   sealAllFulcrums(): void {
     this.cancelEscape();
     const sc = this.getScenario();
     const nextFulcrums = new Set(sc.fulcrums.map((f) => f.id));
     const nextValues = {
       ...this.state.sliderValues,
+      ...(sc.sealOverrides ?? {}),
       tightness: Math.max(this.state.sliderValues.tightness ?? 0, sc.defaultTightnessForSeal),
-      thumbDeg: 0,
     };
     this.recompute({
       enabledFulcrums: nextFulcrums,
       sliderValues: nextValues,
-      escapeMessage: '已一键塞满全部支点并归正拇指朝天，现在可再点「模拟逃脱」对比。',
+      escapeMessage: '已一键塞满全部支点并收紧核心参数，现在可再点「模拟逃脱」对比。',
     });
   }
 
@@ -160,6 +308,43 @@ export class AppStore {
     this.recompute({ body: { ...this.state.body, flexibility } });
   }
 
+  setAdvancedPart(part: AdvancedPartId): void {
+    this.state = { ...this.state, selectedAdvPart: part };
+    this.emit();
+  }
+
+  setManualJointOffset(key: keyof JointAngles, targetDeg: number): void {
+    this.cancelEscape();
+    const sc = this.getScenario();
+    const mechBase = sc.evaluate(this.state.sliderValues, this.state.enabledFulcrums, this.state.gripId, this.state.body);
+    const basePose = sc.computeDualPose(this.state.sliderValues, this.state.enabledFulcrums, mechBase).defender.pose;
+    const baseVal = basePose[key] ?? 0;
+    const nextOffsets = { ...this.state.manualJointOffsets, [key]: targetDeg - baseVal };
+    this.recompute({ manualJointOffsets: nextOffsets });
+  }
+
+  resetManualJointOffsets(): void {
+    this.recompute({ manualJointOffsets: {} });
+  }
+
+  toggleAnatomyLayer(layer: keyof AnatomyLayerState): void {
+    const nextLayers = {
+      ...this.state.anatomyLayers,
+      [layer]: !this.state.anatomyLayers[layer],
+    };
+    const focusedMuscle = layer === 'biArticularMuscles' && !nextLayers.biArticularMuscles ? null : this.state.focusedMuscle;
+    this.state = { ...this.state, anatomyLayers: nextLayers, focusedMuscle };
+    this.emit();
+  }
+
+  focusMuscle(id: BiArticularMuscleId | null): void {
+    const nextLayers = id
+      ? { ...this.state.anatomyLayers, biArticularMuscles: true }
+      : this.state.anatomyLayers;
+    this.state = { ...this.state, anatomyLayers: nextLayers, focusedMuscle: id };
+    this.emit();
+  }
+
   resetPose(): void {
     this.cancelEscape();
     const sc = this.getScenario();
@@ -168,6 +353,7 @@ export class AppStore {
       enabledFulcrums: buildDefaultFulcrums(sc),
       gripId: sc.defaultGripId,
       body: { ...this.state.body, flexibility: 'average' },
+      manualJointOffsets: {},
       escapeMessage: '',
     });
   }
@@ -175,19 +361,17 @@ export class AppStore {
   setScenario(id: string): void {
     this.cancelEscape();
     const sc = getScenarioById(id);
-    this.state = {
-      ...this.state,
-      scenarioId: sc.id,
-      escapeMessage: '',
-    };
     this.recompute({
+      scenarioId: sc.id,
+      showAttacker: sc.defaultShowAttacker,
       sliderValues: buildDefaultValues(sc),
       enabledFulcrums: buildDefaultFulcrums(sc),
       gripId: sc.defaultGripId,
+      manualJointOffsets: {},
+      escapeMessage: '',
     });
   }
 
-  /** 2.4 秒真实状态驱动逃脱演示动画 */
   playEscapeDemo(): void {
     this.cancelEscape();
     const sc = this.getScenario();
@@ -199,7 +383,9 @@ export class AppStore {
     this.state = {
       ...this.state,
       isEscaping: true,
-      escapeMessage: canEscape ? '正在模拟：有缺口，受技者正在转拇指翻身逃脱…' : '正在模拟：支点已封死，受技者只能在原地微幅挣扎…',
+      escapeMessage: canEscape
+        ? '正在模拟：有缺口，受技者正在发动逃脱/防摔动作…'
+        : '正在模拟：支点已封死，受技者只能在原地小幅挣扎…',
     };
     this.emit();
 
@@ -208,7 +394,12 @@ export class AppStore {
       const frame = sc.computeEscapeFrame(t, baseValues, canEscape);
       this.recompute(
         { sliderValues: { ...this.state.sliderValues, ...frame.sliderOverrides } },
-        frame.poseOverlay,
+        {
+          defenderPose: frame.poseOverlay,
+          attackerPose: frame.attackerPoseOverlay,
+          defenderOffsetDelta: frame.defenderOffsetDelta,
+          attackerOffsetDelta: frame.attackerOffsetDelta,
+        },
       );
       if (t < 1) {
         this.escapeRafId = requestAnimationFrame(step);
@@ -218,8 +409,8 @@ export class AppStore {
           ...this.state,
           isEscaping: false,
           escapeMessage: canEscape
-            ? '逃脱成功：受技者转拇指侧翻抽肘，肘关节受力已明显下降。'
-            : '逃脱失败：三支点闭合锁死，受技者滚不动也抽不出手，数字未降。',
+            ? '逃脱/防摔成功：核心负荷与位置优势已显著下降。'
+            : '逃脱失败：三大支点/楔位闭合锁死，无法挣开，数值未降。',
         };
         if (!canEscape) {
           this.recompute({ escapeMessage: this.state.escapeMessage });

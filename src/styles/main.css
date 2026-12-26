@@ -84,8 +84,8 @@ summary,
 
 .stage-region {
   position: relative;
-  flex: 0 0 46%;
-  min-height: 230px;
+  flex: 0 0 45%;
+  min-height: 225px;
   max-height: 50%;
   width: 100%;
   overflow: hidden;
@@ -189,8 +189,8 @@ summary,
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 6px 10px;
+  gap: 4px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
@@ -264,25 +264,25 @@ summary,
 /* === 常驻仪表 === */
 .dashboard {
   flex: 0 0 auto;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
 
 .metric-cell {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 9px;
-  padding: 5px 6px;
+  padding: 3px 5px;
   text-align: center;
   min-width: 0;
 }
@@ -342,7 +342,7 @@ summary,
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  padding: 12px 12px calc(24px + var(--safe-bottom));
+  padding: 10px 12px calc(44px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -686,3 +686,167 @@ summary,
   background: var(--surface-subtle);
   border: 1px solid var(--border);
 }
+
+/* === 双行紧凑工具栏：左固定双人/支点切换 + 右可横滑全部场景 === */
+.strip-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dual-toggle-btn {
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  font-weight: 700;
+  border-color: #0f766e;
+  color: #0f766e;
+  background: #f0fdfa;
+}
+
+.dual-toggle-btn.is-teal {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+
+.strip-scenarios {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.scenario-pill {
+  padding: 0 10px !important;
+  font-size: 12px !important;
+}
+
+.scenario-pill[data-category='wrestling']:not(.is-active) {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+}
+
+.scenario-pill[data-category='pinning']:not(.is-active) {
+  border-color: #bae6fd;
+  background: #f0f9ff;
+}
+
+/* === 顺势过渡连招栏 === */
+.transition-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+  touch-action: pan-x;
+}
+
+.transition-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.transition-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f766e;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.transition-btn {
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  font-weight: 600;
+  color: #0f766e;
+  background: #f0fdfa;
+  border-color: #5eead4;
+}
+
+/* === 绞技安全警示条（绝无倒计时） === */
+.choke-warn {
+  font-size: 12px;
+  font-weight: 600;
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 5px 8px;
+  line-height: 1.4;
+}
+
+/* === 第 5 阶段：进阶单关节绿/红区精调与肌肉卡 === */
+.adv-part-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.adv-part-row::-webkit-scrollbar {
+  display: none;
+}
+
+.adv-part-btn {
+  padding: 0 10px !important;
+  font-size: 12px !important;
+}
+
+.adv-sliders-host {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rom-bar {
+  height: 6px;
+  border-radius: 999px;
+  width: 100%;
+  margin-top: 3px;
+}
+
+.slider-block.is-overrange {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.muscle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.muscle-btn {
+  flex-direction: column;
+  min-height: 48px !important;
+  padding: 4px 6px !important;
+  line-height: 1.25;
+}
+
+.muscle-btn small {
+  font-size: 11px;
+  opacity: 0.85;
+  font-weight: 400;
+}
+
+.muscle-info-card {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.fascia-note {
+  font-size: 12px;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+

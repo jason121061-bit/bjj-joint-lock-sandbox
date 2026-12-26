@@ -13,7 +13,8 @@ function bootstrap(): void {
 
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  const store = new AppStore('armbar');
+  // 默认从站立摔跤「下潜抱腿摔」开始，顺势过渡到压制困人与全部 7 招降服
+  const store = new AppStore('double_leg');
   const initialScenario = store.getScenario();
   const layout = createLayout(mount);
 
@@ -21,7 +22,21 @@ function bootstrap(): void {
   stage.setOnTapFulcrum((id) => store.toggleFulcrum(id));
 
   const dashboard = new Dashboard(layout.dashboardHost);
-  const controlPanel = new ControlPanel(layout.controlPanelHost, {
+
+  let topStrip!: TopStrip;
+  let controlPanel!: ControlPanel;
+
+  const navigateScenario = (id: string) => {
+    store.setScenario(id);
+    const sc = store.getScenario();
+    topStrip.setActiveScenario(sc.id);
+    topStrip.setShowAttacker(store.getState().showAttacker);
+    topStrip.setActiveCamera('iso');
+    controlPanel.renderScenario(sc, store.getState());
+    stage.moveCamera(sc.cameras.iso);
+  };
+
+  controlPanel = new ControlPanel(layout.controlPanelHost, {
     onSliderChange: (id, value) => store.setSliderValue(id, value),
     onToggleFulcrum: (id) => store.toggleFulcrum(id),
     onSealFulcrums: () => store.sealAllFulcrums(),
@@ -31,35 +46,54 @@ function bootstrap(): void {
     onDefenderKg: (kg) => store.setDefenderKg(kg),
     onFlexibility: (flex) => store.setFlexibility(flex),
     onResetPose: () => store.resetPose(),
+    onTransitionScenario: (targetId) => navigateScenario(targetId),
+    onSelectAdvPart: (part) => store.setAdvancedPart(part),
+    onAdvJointChange: (key, deg) => store.setManualJointOffset(key, deg),
+    onResetAdvJoints: () => store.resetManualJointOffsets(),
+    onToggleAnatomyLayer: (layer) => store.toggleAnatomyLayer(layer),
+    onFocusMuscle: (id) => {
+      store.focusMuscle(id);
+      if (id) stage.focusMuscle(id);
+    },
   });
 
-  const topStrip = new TopStrip(layout.topStripHost, SCENARIOS, initialScenario.id, {
-    onSelectScenario: (id) => {
-      store.setScenario(id);
-      const sc = store.getScenario();
-      topStrip.setActiveScenario(sc.id);
-      topStrip.setActiveCamera('iso');
-      controlPanel.renderScenario(sc, store.getState());
-      stage.moveCamera(sc.cameras.iso);
+  topStrip = new TopStrip(
+    layout.topStripHost,
+    SCENARIOS,
+    initialScenario.id,
+    store.getState().showAttacker,
+    {
+      onSelectScenario: navigateScenario,
+      onToggleAttacker: () => store.toggleShowAttacker(),
+      onSelectCamera: (camId) => {
+        const sc = store.getScenario();
+        if (camId === 'closeup') {
+          stage.focusScenarioTarget(sc);
+          return;
+        }
+        const targetPreset = camId === 'reset' ? sc.cameras.iso : sc.cameras[camId];
+        stage.moveCamera(targetPreset);
+      },
     },
-    onSelectCamera: (camId) => {
-      const sc = store.getScenario();
-      if (camId === 'closeup') {
-        stage.focusRightArm();
-        return;
-      }
-      const targetPreset = camId === 'reset' ? sc.cameras.iso : sc.cameras[camId];
-      stage.moveCamera(targetPreset);
-    },
-  });
+  );
 
   controlPanel.renderScenario(initialScenario, store.getState());
 
-  // 单一状态同时驱动实体 3D 人偶、支点垫块、逃脱箭头、局部韧带和仪表数字
   store.subscribe((state) => {
     const sc = store.getScenario();
-    stage.updateSceneState(state.pose, state.enabledFulcrums, state.sliderValues, state.mechanics);
-    dashboard.update(state.mechanics);
+    topStrip.setShowAttacker(state.showAttacker);
+    layout.legendAttackerItem.style.display = state.showAttacker ? 'inline-flex' : 'none';
+    stage.updateSceneState(
+      sc,
+      state.dualPose,
+      state.enabledFulcrums,
+      state.sliderValues,
+      state.mechanics,
+      state.showAttacker,
+      state.anatomyLayers,
+      state.focusedMuscle,
+    );
+    dashboard.update(state.mechanics, sc.metricMode, sc.chokeSafetyNote);
     controlPanel.sync(sc, state);
   });
 }

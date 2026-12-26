@@ -1,6 +1,7 @@
 export interface LayoutElements {
   root: HTMLElement;
   stageRegion: HTMLElement;
+  legendAttackerItem: HTMLElement;
   sideColumn: HTMLElement;
   topStripHost: HTMLElement;
   dashboardHost: HTMLElement;
@@ -14,7 +15,6 @@ export function createLayout(mount: HTMLElement): LayoutElements {
   const stageRegion = document.createElement('div');
   stageRegion.className = 'stage-region';
 
-  // 画布内唯一极简图例标注（无交互，不遮挡模型）
   const legend = document.createElement('div');
   legend.className = 'stage-legend';
   legend.setAttribute('aria-hidden', 'true');
@@ -23,8 +23,10 @@ export function createLayout(mount: HTMLElement): LayoutElements {
     <span class="legend-item"><span class="swatch" style="background:#2c3545"></span>背</span>
     <span class="legend-item"><span class="swatch" style="background:#2576d2"></span>左</span>
     <span class="legend-item"><span class="swatch" style="background:#8a96a6"></span>右(受攻)</span>
+    <span class="legend-item" data-legend="attacker"><span class="swatch" style="background:#0f766e"></span>施技者</span>
     <span class="legend-item"><span class="swatch" style="background:#141820"></span>关节</span>
   `;
+  const legendAttackerItem = legend.querySelector('[data-legend="attacker"]') as HTMLElement;
   stageRegion.appendChild(legend);
 
   const sideColumn = document.createElement('aside');
@@ -48,5 +50,13 @@ export function createLayout(mount: HTMLElement): LayoutElements {
   mount.innerHTML = '';
   mount.appendChild(root);
 
-  return { root, stageRegion, sideColumn, topStripHost, dashboardHost, controlPanelHost };
+  return {
+    root,
+    stageRegion,
+    legendAttackerItem,
+    sideColumn,
+    topStripHost,
+    dashboardHost,
+    controlPanelHost,
+  };
 }

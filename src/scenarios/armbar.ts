@@ -1,12 +1,21 @@
-import { describeThumbAngle, lerp, mapArmbarSlidersToPose } from '../model/kinematics';
+import { createBasePose, describeThumbAngle, lerp, mapArmbarSlidersToPose } from '../model/kinematics';
 import { evaluateArmbarMechanics } from '../model/mechanics';
-import type { ScenarioConfig } from '../model/types';
+import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
 
 export const armbarScenario: ScenarioConfig = {
   id: 'armbar',
+  category: 'submission',
+  phaseBadge: '锁',
   name: '十字固',
-  shortLabel: '十字固',
-  subtitle: '单一招式做透：肘关节超伸锁 · 支点闭环 · 逃脱与力量差',
+  shortLabel: '锁·十字固',
+  subtitle: '肘关节超伸锁 · 痛感先到提醒拍垫 · 支点闭环与逃脱对比',
+  metricMode: 'joint',
+  targetAnatomy: 'elbow_ucl',
+  defaultShowAttacker: false,
+  transitions: [
+    { targetId: 'mount_pin', label: '返回骑乘' },
+    { targetId: 'triangle', label: '三角绞' },
+  ],
   sliders: [
     {
       id: 'straighten',
@@ -14,7 +23,7 @@ export const armbarScenario: ScenarioConfig = {
       min: 0,
       max: 100,
       step: 1,
-      defaultValue: 74,
+      defaultValue: 62,
       unit: '',
       leftHint: '肘弯约 90°',
       rightHint: '略超过伸直',
@@ -56,7 +65,7 @@ export const armbarScenario: ScenarioConfig = {
       min: 0,
       max: 100,
       step: 1,
-      defaultValue: 68,
+      defaultValue: 54,
       unit: '',
       leftHint: '不顶推 0',
       rightHint: '全力上顶 100',
@@ -71,7 +80,7 @@ export const armbarScenario: ScenarioConfig = {
       min: 0,
       max: 100,
       step: 1,
-      defaultValue: 82,
+      defaultValue: 78,
       unit: '%',
       leftHint: '松散 0%',
       rightHint: '贴紧 100%',
@@ -133,6 +142,7 @@ export const armbarScenario: ScenarioConfig = {
   ],
   defaultGripId: 'two_on_one',
   defaultTightnessForSeal: 86,
+  sealOverrides: { thumbDeg: 0, bendResist: 18 },
   escapeSafetyNote: '锁已经成型时不要硬滚硬抽，先拍垫。',
   escapeOpenDesc: '有支点缺口或余量过大：演示中受技者会转拇指、侧翻身体并屈肘抽手逃出。',
   escapeBlockedDesc: '三支点闭合且控制紧实：演示中只能小幅挣扎，滚不动、受力不会下降。',
@@ -155,16 +165,99 @@ export const armbarScenario: ScenarioConfig = {
       body,
     });
   },
-  computePose(values, enabledFulcrums) {
-    return mapArmbarSlidersToPose(values, enabledFulcrums);
+  computeDualPose(values, enabledFulcrums) {
+    const hipPush = (values.hipPush ?? 68) / 100;
+    const tighten = (values.tightness ?? 82) / 100;
+    const hasHip = enabledFulcrums.has('hip_wedge');
+    const hasChest = enabledFulcrums.has('leg_chest');
+
+    const defender = {
+      pose: mapArmbarSlidersToPose(values, enabledFulcrums),
+      offset: { x: 0, y: 0, z: 0 },
+      groundMode: 'mat' as const,
+    };
+
+    // 可选双人实体模式：施技者垂直坐于受技者右侧，双腿跨胸控头，髋贴肘后
+    const attacker = {
+      pose: createBasePose({
+        pelvisTilt: 68 - hipPush * 12,
+        pelvisTurn: 90,
+        spineFlex: 18,
+        shoulderFlexR: 62,
+        shoulderAbductR: -12,
+        elbowFlexR: 68,
+        shoulderFlexL: 62,
+        shoulderAbductL: 12,
+        elbowFlexL: 68,
+        hipFlexR: hasChest ? 84 : 46,
+        hipAbductR: -22,
+        kneeFlexR: 86,
+        hipFlexL: 78,
+        hipAbductL: 18,
+        kneeFlexL: 82,
+      }),
+      offset: {
+        x: hasHip ? -0.44 - (1 - tighten) * 0.10 : -0.78,
+        y: 0,
+        z: -0.08,
+      },
+      groundMode: 'mat' as const,
+    };
+
+    return { defender, attacker };
   },
-  computeEscapeFrame(t, baseValues, canEscape): import('../model/types').EscapeFrameResult {
+  computePadLayout(defLm, _atkLm, sv) {
+    const tightness = (sv.tightness ?? 82) / 100;
+    const hipPush = (sv.hipPush ?? 68) / 100;
+    return [
+      {
+        id: 'hip_wedge',
+        label: '髋顶肘后',
+        colorHex: 0x0f766e,
+        labelBg: '#0b554f',
+        size: { x: 0.16, y: 0.085, z: 0.13 },
+        position: {
+          x: defLm.elbowR.x - 0.04,
+          y: defLm.elbowR.y - 0.075 + hipPush * 0.04,
+          z: defLm.elbowR.z - 0.115,
+        },
+      },
+      {
+        id: 'knees_pinch',
+        label: '夹臂',
+        colorHex: 0x0284c7,
+        labelBg: '#0369a1',
+        size: { x: 0.068, y: 0.115, z: 0.13 },
+        position: {
+          x: defLm.shoulderR.x + (defLm.elbowR.x - defLm.shoulderR.x) * 0.36,
+          y: defLm.shoulderR.y + (defLm.elbowR.y - defLm.shoulderR.y) * 0.36,
+          z: defLm.shoulderR.z + (defLm.elbowR.z - defLm.shoulderR.z) * 0.36,
+        },
+        pairSpreadX: 0.172 - tightness * 0.048,
+      },
+      {
+        id: 'leg_chest',
+        label: '腿压头胸',
+        colorHex: 0x4338ca,
+        labelBg: '#312e81',
+        size: { x: 0.38, y: 0.082, z: 0.105 },
+        position: {
+          x: defLm.chest.x + 0.02,
+          y: defLm.chest.y + 0.23 - tightness * 0.045,
+          z: defLm.chest.z - 0.14,
+        },
+      },
+    ];
+  },
+  escapeArrowAnchor(defLm) {
+    return { x: defLm.wristR.x + 0.04, y: defLm.wristR.y + 0.02, z: defLm.wristR.z };
+  },
+  computeEscapeFrame(t, baseValues, canEscape): EscapeFrameResult {
     const ease = 1 - Math.pow(1 - t, 3);
     if (!canEscape) {
-      // 锁死状态下只能做微幅受限挣扎，数字和位置都不降
       const wobble = Math.sin(t * Math.PI * 6) * (1 - t * 0.35);
       return {
-        sliderOverrides: {} as Record<string, number>,
+        sliderOverrides: {},
         poseOverlay: {
           pelvisSide: wobble * 3.2,
           forearmTwistR: (baseValues.thumbDeg ?? 0) + wobble * 4.5,
@@ -174,7 +267,6 @@ export const armbarScenario: ScenarioConfig = {
       };
     }
 
-    // 有缺口：真实转拇指 -> 侧翻让肘尖离开髋 -> 屈肘抽手逃脱，数字同步大幅下降！
     const startStraight = baseValues.straighten ?? 74;
     const startThumb = baseValues.thumbDeg ?? 0;
     const startPush = baseValues.hipPush ?? 68;

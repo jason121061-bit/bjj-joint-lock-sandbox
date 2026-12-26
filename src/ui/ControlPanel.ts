@@ -1,5 +1,14 @@
-import type { FlexibilityLevel, ScenarioConfig, SliderDef } from '../model/types';
-import type { AppState } from '../state/store';
+import { BI_ARTICULAR_MUSCLES } from '../body/AnatomyOverlay';
+import type {
+  AdvancedPartId,
+  AnatomyLayerState,
+  BiArticularMuscleId,
+  FlexibilityLevel,
+  JointAngles,
+  ScenarioConfig,
+  SliderDef,
+} from '../model/types';
+import { ADV_PART_SLIDERS, type AppState } from '../state/store';
 
 export interface ControlPanelCallbacks {
   onSliderChange: (id: string, value: number) => void;
@@ -11,6 +20,12 @@ export interface ControlPanelCallbacks {
   onDefenderKg: (kg: number) => void;
   onFlexibility: (flex: FlexibilityLevel) => void;
   onResetPose: () => void;
+  onTransitionScenario: (targetId: string) => void;
+  onSelectAdvPart: (part: AdvancedPartId) => void;
+  onAdvJointChange: (key: keyof JointAngles, targetDeg: number) => void;
+  onResetAdvJoints: () => void;
+  onToggleAnatomyLayer: (layer: keyof AnatomyLayerState) => void;
+  onFocusMuscle: (id: BiArticularMuscleId | null) => void;
 }
 
 const FLEX_OPTIONS: Array<{ id: FlexibilityLevel; label: string }> = [
@@ -18,6 +33,8 @@ const FLEX_OPTIONS: Array<{ id: FlexibilityLevel; label: string }> = [
   { id: 'average', label: '常人' },
   { id: 'flexible', label: '柔韧' },
 ];
+
+const ADV_PARTS: AdvancedPartId[] = ['elbow_forearm', 'shoulder', 'hip', 'knee_shin', 'neck_spine'];
 
 export class ControlPanel {
   private sliderInputs = new Map<string, HTMLInputElement>();
@@ -28,6 +45,14 @@ export class ControlPanel {
   private fulcrumBtns = new Map<string, HTMLButtonElement>();
   private gripBtns = new Map<string, HTMLButtonElement>();
   private flexBtns = new Map<FlexibilityLevel, HTMLButtonElement>();
+  private advPartBtns = new Map<AdvancedPartId, HTMLButtonElement>();
+  private advSlidersHost: HTMLElement | null = null;
+  private advInputs = new Map<keyof JointAngles, { input: HTMLInputElement; valEl: HTMLElement; block: HTMLElement }>();
+  private lastAdvPart: AdvancedPartId | null = null;
+  private layerBtns = new Map<keyof AnatomyLayerState, HTMLButtonElement>();
+  private muscleBtns = new Map<BiArticularMuscleId, HTMLButtonElement>();
+  private muscleInfoEl: HTMLElement | null = null;
+
   private gripEffectEl: HTMLElement | null = null;
   private detailNoteEl: HTMLElement | null = null;
   private escapeMsgEl: HTMLElement | null = null;
@@ -51,13 +76,18 @@ export class ControlPanel {
     this.fulcrumBtns.clear();
     this.gripBtns.clear();
     this.flexBtns.clear();
+    this.advPartBtns.clear();
+    this.advInputs.clear();
+    this.lastAdvPart = null;
+    this.layerBtns.clear();
+    this.muscleBtns.clear();
 
-    // 1. 情境滑杆卡片
+    // 1. 情境滑杆 + 顺势过渡连招卡片
     const sliderCard = document.createElement('section');
     sliderCard.className = 'panel-card';
     const head = document.createElement('div');
     head.className = 'card-head';
-    head.innerHTML = `<div><h2 class="card-title">${sc.name} · 情境滑杆</h2><p class="card-sub" data-role="detail-note">${state.mechanics.detailNote}</p></div>`;
+    head.innerHTML = `<div><h2 class="card-title">${sc.phaseBadge} · ${sc.name}</h2><p class="card-sub" data-role="detail-note">${state.mechanics.detailNote}</p></div>`;
     this.detailNoteEl = head.querySelector('[data-role="detail-note"]');
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
@@ -66,6 +96,24 @@ export class ControlPanel {
     resetBtn.addEventListener('click', () => this.cb.onResetPose());
     head.appendChild(resetBtn);
     sliderCard.appendChild(head);
+
+    if (sc.transitions.length > 0) {
+      const transWrap = document.createElement('div');
+      transWrap.className = 'transition-bar';
+      const lbl = document.createElement('span');
+      lbl.className = 'transition-lbl';
+      lbl.textContent = '顺势过渡 →';
+      transWrap.appendChild(lbl);
+      for (const tr of sc.transitions) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'touch-btn transition-btn';
+        btn.textContent = tr.label;
+        btn.addEventListener('click', () => this.cb.onTransitionScenario(tr.targetId));
+        transWrap.appendChild(btn);
+      }
+      sliderCard.appendChild(transWrap);
+    }
 
     for (const def of sc.sliders) {
       this.sliderDefs.set(def.id, def);
@@ -127,7 +175,7 @@ export class ControlPanel {
     fulcrumCard.innerHTML = `
       <div class="card-head">
         <h2 class="card-title">支点开关与逃脱演示</h2>
-        <span class="card-sub">也可轻点 3D 垫块切换</span>
+        <span class="card-sub">也可轻点 3D 虚线框或垫块</span>
       </div>
     `;
     const fGrid = document.createElement('div');
@@ -178,6 +226,7 @@ export class ControlPanel {
 
     const gripRow = document.createElement('div');
     gripRow.className = 'grip-row';
+    gripRow.style.gridTemplateColumns = `repeat(${Math.min(3, sc.grips.length)}, minmax(0, 1fr))`;
     for (const g of sc.grips) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -235,34 +284,162 @@ export class ControlPanel {
     gripCard.appendChild(flexRow);
     this.host.appendChild(gripCard);
 
-    // 4. 默认收起的折叠区（符合说明书第 3 节）
+    // 4. 进阶：单关节精调（默认收起，绿区为常见成年人活动范围，红区超界）
     const advAcc = document.createElement('details');
     advAcc.className = 'accordion';
-    advAcc.innerHTML = `
-      <summary class="accordion-summary"><span>进阶精调（第 5 阶段启用）</span><span>展开 ▾</span></summary>
-      <div class="accordion-body">
-        <div>当前阶段先专注把「十字固」实体模型与力学闭环做透；单关节绿/红区间精调将在第 5 阶段开放。</div>
-      </div>
-    `;
+    advAcc.innerHTML = `<summary class="accordion-summary"><span>进阶：单关节精调</span><span>展开 ▾</span></summary>`;
+    const advBody = document.createElement('div');
+    advBody.className = 'accordion-body';
+    const advNote = document.createElement('div');
+    advNote.textContent = '绿色区间为一般成年人常见活动范围参考，红色为超界警示（非医学受伤阈值）。';
+    advBody.appendChild(advNote);
+
+    const partRow = document.createElement('div');
+    partRow.className = 'adv-part-row';
+    for (const pid of ADV_PARTS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'touch-btn adv-part-btn';
+      btn.textContent = ADV_PART_SLIDERS[pid].label;
+      btn.addEventListener('click', () => this.cb.onSelectAdvPart(pid));
+      this.advPartBtns.set(pid, btn);
+      partRow.appendChild(btn);
+    }
+    advBody.appendChild(partRow);
+
+    this.advSlidersHost = document.createElement('div');
+    this.advSlidersHost.className = 'adv-sliders-host';
+    advBody.appendChild(this.advSlidersHost);
+
+    const resetAdvBtn = document.createElement('button');
+    resetAdvBtn.type = 'button';
+    resetAdvBtn.className = 'touch-btn is-secondary action-btn';
+    resetAdvBtn.textContent = '归零精调偏移';
+    resetAdvBtn.addEventListener('click', () => this.cb.onResetAdvJoints());
+    advBody.appendChild(resetAdvBtn);
+
+    advAcc.appendChild(advBody);
     this.host.appendChild(advAcc);
 
+    // 5. 解剖图层与筋膜链（默认收起，支持点击肌肉平滑拉近镜头）
     const anatAcc = document.createElement('details');
     anatAcc.className = 'accordion';
-    anatAcc.innerHTML = `
-      <summary class="accordion-summary"><span>解剖图层（第 5 阶段启用完整版）</span><span>展开 ▾</span></summary>
-      <div class="accordion-body">
-        <div><strong>当前已高亮：</strong>${sc.targetStructureLabel}</div>
-        <div>${sc.targetStructureDesc}</div>
-        <div>完整的骨骼、双关节肌肉与筋膜链（将注明为理论模型）将在第 5 阶段开放。</div>
-      </div>
-    `;
+    anatAcc.innerHTML = `<summary class="accordion-summary"><span>解剖图层与筋膜链</span><span>展开 ▾</span></summary>`;
+    const anatBody = document.createElement('div');
+    anatBody.className = 'accordion-body';
+
+    const curTarget = document.createElement('div');
+    curTarget.innerHTML = `<strong>当前目标结构：</strong>${sc.targetStructureLabel}<br />${sc.targetStructureDesc}`;
+    anatBody.appendChild(curTarget);
+
+    const layerRow = document.createElement('div');
+    layerRow.className = 'grip-row';
+    const layerSpecs: Array<{ key: keyof AnatomyLayerState; label: string }> = [
+      { key: 'primaryTissue', label: '目标韧带/血管' },
+      { key: 'biArticularMuscles', label: '跨双关节肌肉' },
+      { key: 'fasciaChains', label: '筋膜链(理论)' },
+    ];
+    for (const ls of layerSpecs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'touch-btn grip-btn';
+      btn.textContent = ls.label;
+      btn.addEventListener('click', () => this.cb.onToggleAnatomyLayer(ls.key));
+      this.layerBtns.set(ls.key, btn);
+      layerRow.appendChild(btn);
+    }
+    anatBody.appendChild(layerRow);
+
+    const muscleTitle = document.createElement('div');
+    muscleTitle.className = 'slider-label';
+    muscleTitle.textContent = '点击跨双关节肌肉（镜头平滑移近）';
+    anatBody.appendChild(muscleTitle);
+
+    const muscleGrid = document.createElement('div');
+    muscleGrid.className = 'muscle-grid';
+    for (const m of BI_ARTICULAR_MUSCLES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'touch-btn muscle-btn';
+      btn.innerHTML = `<span>${m.name}</span><small>${m.joints}</small>`;
+      btn.addEventListener('click', () => this.cb.onFocusMuscle(m.id));
+      this.muscleBtns.set(m.id, btn);
+      muscleGrid.appendChild(btn);
+    }
+    anatBody.appendChild(muscleGrid);
+
+    this.muscleInfoEl = document.createElement('div');
+    this.muscleInfoEl.className = 'muscle-info-card';
+    this.muscleInfoEl.hidden = true;
+    anatBody.appendChild(this.muscleInfoEl);
+
+    const fasciaNote = document.createElement('div');
+    fasciaNote.className = 'fascia-note';
+    fasciaNote.textContent = '注：筋膜链（琥珀金分段链条）属理论模型，力学证据不如骨骼、肌肉与韧带解剖结构扎实。';
+    anatBody.appendChild(fasciaNote);
+
+    anatAcc.appendChild(anatBody);
     this.host.appendChild(anatAcc);
 
     this.sync(sc, state);
   }
 
+  private renderAdvSliders(state: AppState): void {
+    if (!this.advSlidersHost) return;
+    this.advSlidersHost.innerHTML = '';
+    this.advInputs.clear();
+    const spec = ADV_PART_SLIDERS[state.selectedAdvPart];
+
+    for (const s of spec.sliders) {
+      const curVal = state.dualPose.defender.pose[s.key] ?? 0;
+      const span = s.max - s.min;
+      const gStart = Math.max(0, Math.min(100, ((s.greenMin - s.min) / span) * 100));
+      const gEnd = Math.max(0, Math.min(100, ((s.greenMax - s.min) / span) * 100));
+
+      const block = document.createElement('div');
+      block.className = 'slider-block';
+
+      const top = document.createElement('div');
+      top.className = 'slider-top';
+      const lbl = document.createElement('label');
+      lbl.className = 'slider-label';
+      lbl.htmlFor = `adv-${s.key}`;
+      lbl.textContent = s.label;
+      const valEl = document.createElement('span');
+      valEl.className = 'slider-value';
+      top.append(lbl, valEl);
+
+      const romBar = document.createElement('div');
+      romBar.className = 'rom-bar';
+      romBar.style.background = `linear-gradient(90deg, #dc2626 0%, #dc2626 ${gStart}%, #16a34a ${gStart}%, #16a34a ${gEnd}%, #dc2626 ${gEnd}%, #dc2626 100%)`;
+
+      const track = document.createElement('div');
+      track.className = 'slider-track-area';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.id = `adv-${s.key}`;
+      input.className = 'range-input';
+      input.min = String(s.min);
+      input.max = String(s.max);
+      input.step = '1';
+      input.value = String(Math.round(curVal));
+      input.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+      input.addEventListener('input', () => {
+        this.cb.onAdvJointChange(s.key, Number(input.value));
+      });
+      track.appendChild(input);
+
+      const hints = document.createElement('div');
+      hints.className = 'slider-hints';
+      hints.innerHTML = `<span>绿区：${s.greenMin}${s.unit} ～ ${s.greenMax}${s.unit}</span><span>超出为红区</span>`;
+
+      block.append(top, romBar, track, hints);
+      this.advSlidersHost.appendChild(block);
+      this.advInputs.set(s.key, { input, valEl, block });
+    }
+  }
+
   sync(sc: ScenarioConfig, state: AppState): void {
-    // 滑杆数值与依赖支点置灰禁用
     for (const [id, input] of this.sliderInputs) {
       const def = this.sliderDefs.get(id)!;
       const val = state.sliderValues[id] ?? def.defaultValue;
@@ -277,14 +454,12 @@ export class ControlPanel {
       if (desc) desc.textContent = blocked ? (def.disabledReason ?? def.description) : def.description;
     }
 
-    // 支点按钮态
     for (const [id, btn] of this.fulcrumBtns) {
       const on = state.enabledFulcrums.has(id);
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-pressed', String(on));
     }
 
-    // 握法按钮态与一句效果说明
     for (const [id, btn] of this.gripBtns) {
       const on = state.gripId === id;
       btn.classList.toggle('is-active', on);
@@ -293,7 +468,6 @@ export class ControlPanel {
     const activeGrip = sc.grips.find((g) => g.id === state.gripId) ?? sc.grips[0];
     if (this.gripEffectEl) this.gripEffectEl.textContent = activeGrip.effectText;
 
-    // 体重与柔韧度
     if (this.atkVal) this.atkVal.textContent = `${state.body.attackerKg} kg`;
     if (this.defVal) this.defVal.textContent = `${state.body.defenderKg} kg`;
     if (this.atkInput) this.atkInput.value = String(state.body.attackerKg);
@@ -304,9 +478,53 @@ export class ControlPanel {
       btn.setAttribute('aria-pressed', String(on));
     }
 
+    // 进阶单关节精调
+    for (const [pid, btn] of this.advPartBtns) {
+      const on = state.selectedAdvPart === pid;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    if (this.lastAdvPart !== state.selectedAdvPart) {
+      this.lastAdvPart = state.selectedAdvPart;
+      this.renderAdvSliders(state);
+    }
+    const advGroup = ADV_PART_SLIDERS[state.selectedAdvPart];
+    for (const s of advGroup.sliders) {
+      const entry = this.advInputs.get(s.key);
+      if (!entry) continue;
+      const cur = Math.round(state.dualPose.defender.pose[s.key] ?? 0);
+      if (Number(entry.input.value) !== cur) entry.input.value = String(cur);
+      const outOfRange = cur < s.greenMin || cur > s.greenMax;
+      entry.valEl.textContent = outOfRange ? `${cur}${s.unit}（超界）` : `${cur}${s.unit}`;
+      entry.valEl.style.color = outOfRange ? '#dc2626' : '#15803d';
+      entry.block.classList.toggle('is-overrange', outOfRange);
+    }
+
+    // 解剖图层与跨双关节肌肉卡
+    for (const [layer, btn] of this.layerBtns) {
+      const on = state.anatomyLayers[layer];
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    for (const [mid, btn] of this.muscleBtns) {
+      const on = state.focusedMuscle === mid;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    if (this.muscleInfoEl) {
+      const info = BI_ARTICULAR_MUSCLES.find((m) => m.id === state.focusedMuscle);
+      if (info) {
+        this.muscleInfoEl.hidden = false;
+        this.muscleInfoEl.innerHTML = `<strong>${info.name}（${info.joints}）</strong><br />起点 → 止点：${info.originInsertion}<br />${info.note}`;
+      } else {
+        this.muscleInfoEl.hidden = true;
+      }
+    }
+
     if (this.detailNoteEl) this.detailNoteEl.textContent = state.mechanics.detailNote;
     if (this.escapeMsgEl) {
-      this.escapeMsgEl.textContent = state.escapeMessage || (state.mechanics.canEscape ? sc.escapeOpenDesc : sc.escapeBlockedDesc);
+      this.escapeMsgEl.textContent =
+        state.escapeMessage || (state.mechanics.canEscape ? sc.escapeOpenDesc : sc.escapeBlockedDesc);
     }
   }
 

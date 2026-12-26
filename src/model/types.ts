@@ -14,6 +14,45 @@ export const VERDICT_TEXT: Record<VerdictCode, string> = {
   silent_risk: '静默风险：还不怎么痛，结构已超限',
 };
 
+export type ScenarioCategory = 'wrestling' | 'pinning' | 'submission';
+
+export type MetricMode = 'joint' | 'choke' | 'wrestling' | 'pin';
+
+export const METRIC_LABELS: Record<MetricMode, { primary: string; secondary: string }> = {
+  joint: { primary: '疼痛', secondary: '损伤' },
+  choke: { primary: '血流受阻', secondary: '失神风险' },
+  wrestling: { primary: '破衡程度', secondary: '摔倒把握' },
+  pin: { primary: '压迫感', secondary: '锁困稳度' },
+};
+
+export type TargetAnatomyKind =
+  | 'elbow_ucl'
+  | 'knee_acl_mcl'
+  | 'knee_post'
+  | 'shoulder_ant'
+  | 'shoulder_post'
+  | 'neck_vascular'
+  | 'core_hip';
+
+export type AdvancedPartId = 'elbow_forearm' | 'shoulder' | 'hip' | 'knee_shin' | 'neck_spine';
+
+export type BiArticularMuscleId =
+  | 'biceps_r'
+  | 'rectus_femoris_r'
+  | 'hamstrings_r'
+  | 'gastrocnemius_r';
+
+export interface AnatomyLayerState {
+  primaryTissue: boolean;
+  biArticularMuscles: boolean;
+  fasciaChains: boolean;
+}
+
+export interface TransitionLink {
+  targetId: string;
+  label: string;
+}
+
 export type CameraPresetId = 'iso' | 'front' | 'side' | 'top' | 'closeup' | 'reset';
 
 export type FlexibilityLevel = 'tight' | 'average' | 'flexible';
@@ -30,7 +69,9 @@ export interface JointAngles {
   pelvisTurn: number;
   pelvisSide: number;
   spineFlex: number;
+  spineTurn?: number;
   neckFlex: number;
+  neckTurn?: number;
 
   shoulderFlexR: number;
   shoulderAbductR: number;
@@ -59,6 +100,51 @@ export interface JointAngles {
   kneeFlexL: number;
   tibiaTwistL: number;
   ankleFlexL: number;
+}
+
+export interface MannequinPlacement {
+  pose: JointAngles;
+  offset: Vec3Tuple;
+  groundMode: 'mat' | 'manual';
+}
+
+export interface DualScenePose {
+  defender: MannequinPlacement;
+  attacker: MannequinPlacement;
+}
+
+/** 供动态支点垫块与解剖层定位的世界坐标地标 */
+export interface WorldLandmarks {
+  pelvis: Vec3Tuple;
+  chest: Vec3Tuple;
+  neck: Vec3Tuple;
+  head: Vec3Tuple;
+  shoulderR: Vec3Tuple;
+  elbowR: Vec3Tuple;
+  wristR: Vec3Tuple;
+  thumbTipR: Vec3Tuple;
+  shoulderL: Vec3Tuple;
+  elbowL: Vec3Tuple;
+  wristL: Vec3Tuple;
+  hipR: Vec3Tuple;
+  kneeR: Vec3Tuple;
+  ankleR: Vec3Tuple;
+  heelR: Vec3Tuple;
+  toeR: Vec3Tuple;
+  hipL: Vec3Tuple;
+  kneeL: Vec3Tuple;
+  ankleL: Vec3Tuple;
+}
+
+export interface PadLayoutSpec {
+  id: string;
+  label: string;
+  colorHex: number;
+  labelBg: string;
+  size: Vec3Tuple;
+  position: Vec3Tuple;
+  /** 若设置，则渲染左右对称一对夹块（中心留空不遮挡目标关节） */
+  pairSpreadX?: number;
 }
 
 export interface SliderDef {
@@ -112,11 +198,11 @@ export interface MechanicsOutput {
   damage: number;
   slackElim: number;
   fulcrumClosed: number;
-  /** 0..1 归一化关节净受力（驱动韧带黄→红高亮） */
+  /** 0..1 归一化关节/组织/受控净负荷（驱动韧带或血管黄→红高亮） */
   jointStress: number;
   /** 杠杆倍率（如 2.8x） */
   leverageMultiplier: number;
-  /** 0..1 疼痛起始与有效抵消参考 */
+  /** 0..1 有效抵消参考 */
   defenderEffectiveResist: number;
   /** 当前是否有支点或紧密度缺口可逃 */
   canEscape: boolean;
@@ -133,19 +219,31 @@ export interface MechanicsOutput {
 export interface EscapeFrameResult {
   sliderOverrides: Record<string, number>;
   poseOverlay: Partial<JointAngles>;
+  attackerPoseOverlay?: Partial<JointAngles>;
+  defenderOffsetDelta?: Partial<Vec3Tuple>;
+  attackerOffsetDelta?: Partial<Vec3Tuple>;
   escaped: boolean;
 }
 
 export interface ScenarioConfig {
   id: string;
+  category: ScenarioCategory;
+  phaseBadge: string;
   name: string;
   shortLabel: string;
   subtitle: string;
+  metricMode: MetricMode;
+  chokeSafetyNote?: string;
+  targetAnatomy: TargetAnatomyKind;
+  defaultShowAttacker: boolean;
+  transitions: TransitionLink[];
   sliders: SliderDef[];
   fulcrums: FulcrumDef[];
   grips: GripDef[];
   defaultGripId: string;
   defaultTightnessForSeal: number;
+  /** 塞满支点时额外要归正的滑杆数值（如拇指角度归零或收紧扭转） */
+  sealOverrides?: Record<string, number>;
   escapeSafetyNote: string;
   escapeOpenDesc: string;
   escapeBlockedDesc: string;
@@ -158,11 +256,17 @@ export interface ScenarioConfig {
     gripId: string,
     body: BodyParams,
   ) => MechanicsOutput;
-  computePose: (
+  computeDualPose: (
     values: Record<string, number>,
     enabledFulcrums: ReadonlySet<string>,
     mechanics: MechanicsOutput,
-  ) => JointAngles;
+  ) => DualScenePose;
+  computePadLayout: (
+    defenderLm: WorldLandmarks,
+    attackerLm: WorldLandmarks,
+    sliderValues: Record<string, number>,
+  ) => PadLayoutSpec[];
+  escapeArrowAnchor: (defenderLm: WorldLandmarks) => Vec3Tuple;
   /** 返回 t ∈ [0,1] 的逃脱动画帧 */
   computeEscapeFrame: (
     t: number,
