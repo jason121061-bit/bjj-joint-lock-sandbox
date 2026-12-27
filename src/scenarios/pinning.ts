@@ -570,7 +570,7 @@ export const mountPinScenario: ScenarioConfig = {
 
     // 精确按双方当前躯干厚度的包络面贴合骑乘高度，彻底消灭正面大黑缝与双 125kg 穿模！
     const defTorsoTopY = defEnv.chestHalfDepth * 2.0 + 0.01 + defender.offset.y;
-    const seatY = defTorsoTopY + atkEnv.pelvisHalfDepth * 0.80;
+    const seatY = defTorsoTopY + atkEnv.pelvisHalfDepth * 0.82;
     const rideZ = lerp(0.14, -0.22 * defEnv.lenScale, h);
 
     const attacker = {
@@ -612,7 +612,7 @@ export const mountPinScenario: ScenarioConfig = {
     // 施技者双膝外扩严格大于受技者胸宽+双方半径，并真实贴落垫面 y=0.055！
     const kneeSpreadX = defEnv.chestHalfWidth + atkEnv.thighRadius + lerp(0.16, 0.02, hasKnee ? tight : 0.15);
     const footZ = defLm.pelvis.z + (hasGrape ? 0.28 : 0.10);
-    const footX = hasGrape ? defEnv.pelvisHalfWidth + 0.04 : kneeSpreadX + 0.14;
+    const footX = hasGrape ? defEnv.pelvisHalfWidth + atkEnv.shinRadius + 0.08 : kneeSpreadX + 0.14;
 
     solveLimbIK(
       attacker,

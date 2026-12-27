@@ -45,6 +45,25 @@ function bootstrap(): void {
 
   const layout = createLayout(mount);
   const stage = new Stage3D(layout.stageRegion, initialTech.defaultCamera);
+  const updateDebugBadge = (overlapCount: number, visible: boolean) => {
+    const btn = layout.debugCapsulesBtn;
+    btn.setAttribute('aria-pressed', String(visible));
+    btn.classList.toggle('is-on-clear', visible && overlapCount === 0);
+    btn.classList.toggle('is-on-alert', visible && overlapCount > 0);
+    if (!visible) {
+      btn.textContent = '胶囊除错: 关';
+    } else if (overlapCount === 0) {
+      btn.textContent = '胶囊除错: 开 · 0 穿透';
+    } else {
+      btn.textContent = `胶囊除错: 开 · ${overlapCount} 处红警`;
+    }
+  };
+  stage.setOnDebugReportChange((report, visible) => {
+    updateDebugBadge(report.overlapCount, visible);
+  });
+  layout.debugCapsulesBtn.addEventListener('click', () => {
+    stage.setCapsuleDebugVisible(!stage.isCapsuleDebugVisible());
+  });
   stage.setOnTapFulcrum((id) => {
     store.toggleFulcrum(id);
     liveRef.sandboxSliders = { ...store.getState().sliderValues };

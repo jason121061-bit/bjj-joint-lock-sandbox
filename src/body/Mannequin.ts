@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BlendedMannequinFrame, BoneKey, FighterProfile } from '../engine/tacticalTypes';
+import { buildPelvisQuaternion } from '../model/kinematics';
 import type {
   ActiveLimbId,
   AnchorName,
@@ -1178,7 +1179,7 @@ export class Mannequin {
     this.root.position.set(placement.offset.x, 0, placement.offset.z);
     j.pelvis.position.set(0, 0, 0);
 
-    j.pelvis.rotation.set((p.pelvisTilt - 90) * DEG, p.pelvisTurn * DEG, p.pelvisSide * DEG, 'YXZ');
+    j.pelvis.quaternion.copy(buildPelvisQuaternion(p.pelvisTilt, p.pelvisTurn, p.pelvisSide));
     j.spine.rotation.set(p.spineFlex * DEG, (p.spineTurn ?? 0) * DEG, 0, 'YXZ');
     j.neck.rotation.set(p.neckFlex * DEG, (p.neckTurn ?? 0) * DEG, 0, 'YXZ');
 

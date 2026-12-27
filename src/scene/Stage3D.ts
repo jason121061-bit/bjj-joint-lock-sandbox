@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { AnatomyOverlay } from '../body/AnatomyOverlay';
 import { ATTACKER_PALETTE, DEFENDER_PALETTE, Mannequin, toWorldLandmarks } from '../body/Mannequin';
-import { resolveCoreTorsoCollisions, resolveDualCollisions, resolveThighCapsulePushOut } from '../model/collision';
+import {
+  resolveCoreTorsoCollisions,
+  resolveDualCollisions,
+  resolveFinalCapsulePushOut,
+  type DebugOverlapReport,
+} from '../model/collision';
 import type { BlendedMannequinFrame, FighterProfile } from '../engine/tacticalTypes';
 import type {
   ActiveLimbsConfig,
@@ -17,6 +22,7 @@ import type {
   ScenarioConfig,
 } from '../model/types';
 import { CameraRig } from './CameraRig';
+import { CapsuleDebugOverlay } from './CapsuleDebugOverlay';
 import { ForceArrows } from './ForceArrows';
 import { FulcrumPads } from './FulcrumPads';
 
@@ -56,6 +62,7 @@ export class Stage3D {
   public readonly anatomy = new AnatomyOverlay();
   public readonly fulcrums = new FulcrumPads();
   public readonly forceArrows = new ForceArrows();
+  public readonly capsuleDebug = new CapsuleDebugOverlay();
 
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
@@ -65,6 +72,8 @@ export class Stage3D {
   private rafId = 0;
   private frameDriver: ((now: number) => void) | null = null;
   private onTapFulcrum: ((id: string) => void) | null = null;
+  private onDebugReportChange: ((report: DebugOverlapReport, visible: boolean) => void) | null = null;
+  private lastOverlapReport: DebugOverlapReport | null = null;
   private pointerDownPos: { x: number; y: number; t: number } | null = null;
   private cleanupTapListeners: Array<() => void> = [];
 
@@ -101,6 +110,7 @@ export class Stage3D {
     this.scene.add(this.anatomy.group);
     this.scene.add(this.fulcrums.group);
     this.scene.add(this.forceArrows.group);
+    this.scene.add(this.capsuleDebug.group);
 
     this.cameraRig = new CameraRig(this.camera, canvas, initialCamera);
     this.setupTapHandler(canvas);
@@ -119,6 +129,26 @@ export class Stage3D {
 
   setOnTapFulcrum(fn: (id: string) => void): void {
     this.onTapFulcrum = fn;
+  }
+
+  setOnDebugReportChange(fn: ((report: DebugOverlapReport, visible: boolean) => void) | null): void {
+    this.onDebugReportChange = fn;
+  }
+
+  setCapsuleDebugVisible(visible: boolean): void {
+    this.capsuleDebug.group.visible = visible;
+    this.lastOverlapReport = this.capsuleDebug.update(this.defender, this.attacker, this.attacker.root.visible);
+    if (this.onDebugReportChange) {
+      this.onDebugReportChange(this.lastOverlapReport, visible);
+    }
+  }
+
+  isCapsuleDebugVisible(): boolean {
+    return this.capsuleDebug.group.visible;
+  }
+
+  getLastDebugOverlapReport(): DebugOverlapReport | null {
+    return this.lastOverlapReport;
   }
 
   private setupTapHandler(canvas: HTMLCanvasElement): void {
@@ -234,7 +264,7 @@ export class Stage3D {
     this.attacker.root.visible = showAttacker;
 
     if (showAttacker) {
-      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.014);
+      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.008);
     }
 
     if (postIK && showAttacker) {
@@ -242,12 +272,15 @@ export class Stage3D {
     }
 
     if (showAttacker) {
-      resolveThighCapsulePushOut(this.defender, this.attacker, 0.008);
-      resolveCoreTorsoCollisions(this.defender, this.attacker, collisionMode, 0.016);
+      resolveFinalCapsulePushOut(this.defender, this.attacker, collisionMode);
+    } else {
+      this.defender.clampToMat(0.002);
     }
 
-    this.defender.clampToMat(0.002);
-    this.attacker.clampToMat(0.002);
+    this.lastOverlapReport = this.capsuleDebug.update(this.defender, this.attacker, showAttacker);
+    if (this.onDebugReportChange) {
+      this.onDebugReportChange(this.lastOverlapReport, this.capsuleDebug.group.visible);
+    }
 
     const intensity = activeLimbs?.intensity ?? 0.55;
     this.defender.setActiveLimbs(activeLimbs?.defender ?? [], intensity);
@@ -313,10 +346,14 @@ export class Stage3D {
 
     if (showAttacker) {
       resolveDualCollisions(this.defender, this.attacker, sc.collisionMode ?? 'joint_lock');
+    } else {
+      this.defender.clampToMat(0.002);
     }
 
-    this.defender.clampToMat(0.002);
-    this.attacker.clampToMat(0.002);
+    this.lastOverlapReport = this.capsuleDebug.update(this.defender, this.attacker, showAttacker);
+    if (this.onDebugReportChange) {
+      this.onDebugReportChange(this.lastOverlapReport, this.capsuleDebug.group.visible);
+    }
 
     const glowStrength = Math.min(1, 0.35 + mech.jointStress * 0.65);
     this.defender.setActiveLimbs(sc.activeLimbs?.defender ?? [], glowStrength);

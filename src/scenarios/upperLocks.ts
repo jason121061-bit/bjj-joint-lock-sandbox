@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getBodyEnvelope } from '../body/Mannequin';
-import { solveLimbIK } from '../model/ik';
+import { solveLimbToAnchor, solveTwoBoneIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
 import { clamp, evaluatePainFirstJointLock } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
@@ -131,11 +131,11 @@ export const americanaScenario: ScenarioConfig = {
   targetStructureLabel: '右肩前关节囊 / 肩袖外旋受拉区',
   targetStructureDesc: '肩部过度外展叠加外旋时，前囊与胸大肌止点先产生明显痛感预警。',
   cameras: {
-    iso: { position: { x: -2.35, y: 1.72, z: 2.02 }, target: { x: -0.24, y: 0.28, z: -0.18 } },
-    front: { position: { x: -0.24, y: 0.96, z: 2.48 }, target: { x: -0.24, y: 0.28, z: -0.18 } },
-    side: { position: { x: -2.65, y: 0.74, z: -0.18 }, target: { x: -0.24, y: 0.26, z: -0.18 } },
-    top: { position: { x: -0.24, y: 2.78, z: 0.16 }, target: { x: -0.24, y: 0.22, z: -0.18 } },
-    closeup: { position: { x: -1.16, y: 0.92, z: 0.65 }, target: { x: -0.34, y: 0.24, z: -0.28 } },
+    iso: { position: { x: -0.95, y: 1.92, z: -1.78 }, target: { x: -0.30, y: 0.22, z: -0.36 } },
+    front: { position: { x: -0.24, y: 1.05, z: -2.42 }, target: { x: -0.30, y: 0.24, z: -0.34 } },
+    side: { position: { x: -2.65, y: 0.85, z: -0.32 }, target: { x: -0.30, y: 0.24, z: -0.32 } },
+    top: { position: { x: -0.28, y: 2.75, z: -0.10 }, target: { x: -0.28, y: 0.22, z: -0.30 } },
+    closeup: { position: { x: -0.52, y: 1.24, z: -1.24 }, target: { x: -0.40, y: 0.18, z: -0.44 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -176,10 +176,10 @@ export const americanaScenario: ScenarioConfig = {
         pelvisTilt: 0,
         spineFlex: 4,
         neckFlex: 8,
-        shoulderFlexR: 12 + (hasWrist ? lift * 18 : 0),
-        shoulderAbductR: lerp(-68, -96, drag),
-        shoulderTwistR: hasWrist ? lerp(-18, -88, drag) : -12,
-        elbowFlexR: 92,
+        shoulderFlexR: lerp(22, 42, hasWrist ? lift : 0.2),
+        shoulderAbductR: lerp(-68, -94, drag),
+        shoulderTwistR: hasWrist ? lerp(-16, -64, drag) : -10,
+        elbowFlexR: 90,
         forearmTwistR: 20,
         shoulderFlexL: 34,
         shoulderAbductL: 24,
@@ -198,9 +198,9 @@ export const americanaScenario: ScenarioConfig = {
     const defChestTopY = defEnv.chestHalfDepth * 2.0 + 0.02;
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 170,
+        pelvisTilt: 162,
         pelvisTurn: 90,
-        spineFlex: -6,
+        spineFlex: 14,
         hipFlexR: 62,
         hipAbductR: -20,
         kneeFlexR: 96,
@@ -209,9 +209,9 @@ export const americanaScenario: ScenarioConfig = {
         kneeFlexL: 62,
       }),
       offset: {
-        x: hasChest ? -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth * 0.45 + 0.34) : -(defEnv.chestHalfWidth + 0.62),
-        y: defChestTopY + atkEnv.chestHalfDepth * (hasChest ? 0.85 : 1.35),
-        z: -0.36,
+        x: hasChest ? -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth + 0.30) : -(defEnv.chestHalfWidth + 0.68),
+        y: defChestTopY + atkEnv.chestHalfDepth * (hasChest ? 0.72 : 1.25),
+        z: lerp(-0.46, -0.60, drag),
       },
       groundMode: 'pin_contact' as const,
     };
@@ -225,46 +225,61 @@ export const americanaScenario: ScenarioConfig = {
     const hasFig4 = enabledFulcrums.has('fig4_under');
 
     // 双膝/脚尖扎实压落垫面
-    solveLimbIK(
+    solveTwoBoneIK(
       attacker,
       'legR',
-      new THREE.Vector3(atkLm.hipR.x - 0.36, 0.06, defLm.hipR.z + 0.14),
+      new THREE.Vector3(atkLm.hipR.x - 0.36, 0.065, defLm.hipR.z + 0.14),
       new THREE.Vector3(atkLm.hipR.x - 0.14, 0.14, defLm.hipR.z),
-      118,
+      { maxFlexDeg: 118 },
     );
-    solveLimbIK(
+    solveTwoBoneIK(
       attacker,
       'legL',
-      new THREE.Vector3(atkLm.hipL.x - 0.42, 0.06, defLm.chest.z - 0.34),
+      new THREE.Vector3(atkLm.hipL.x - 0.42, 0.065, defLm.chest.z - 0.34),
       new THREE.Vector3(atkLm.hipL.x - 0.22, 0.14, defLm.chest.z - 0.24),
-      96,
+      { maxFlexDeg: 96 },
     );
     const minY = attacker.getMinGroundY();
     if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
 
     const atkLmG = attacker.getLandmarks();
-    // 头侧左手（pelvisTurn 90 下 L=-Z）钉压受技者右手腕在垫面
-    const wristTarget = hasWrist
-      ? defLm.wristR.clone().add(new THREE.Vector3(-0.02, 0.02, 0.0))
-      : atkLmG.chest.clone().add(new THREE.Vector3(-0.10, -0.06, -0.18));
-    solveLimbIK(
-      attacker,
-      'armL',
-      wristTarget,
-      new THREE.Vector3(defLm.elbowR.x - 0.18, 0.22, defLm.head.z - 0.16),
-    );
+    // 头侧左手（pelvisTurn 90 下 L=-Z）严格锚定受技者 rightWrist
+    if (hasWrist) {
+      solveLimbToAnchor(
+        attacker,
+        'armL',
+        defender,
+        'rightWrist',
+        new THREE.Vector3(defLm.elbowR.x - 0.20, Math.max(0.24, defLm.elbowR.y + 0.16), defLm.head.z - 0.22),
+        new THREE.Vector3(0, 0.025, 0),
+      );
+    } else {
+      solveTwoBoneIK(
+        attacker,
+        'armL',
+        atkLmG.chest.clone().add(new THREE.Vector3(-0.10, -0.06, -0.18)),
+        new THREE.Vector3(defLm.elbowR.x - 0.18, 0.22, defLm.head.z - 0.16),
+      );
+    }
 
-    // 髋侧右手（pelvisTurn 90 下 R=+Z）从受技者右肘下穿过反扣左手腕形成美式 4 字闭环！
-    const atkLm2 = attacker.getLandmarks();
-    const fig4Target = hasFig4
-      ? atkLm2.wristL.clone().add(new THREE.Vector3(0.02, -0.02, 0.02))
-      : atkLmG.shoulderR.clone().add(new THREE.Vector3(0.16, -0.10, 0.14));
-    solveLimbIK(
-      attacker,
-      'armR',
-      fig4Target,
-      new THREE.Vector3(defLm.elbowR.x - 0.08, 0.06, defLm.elbowR.z + 0.16),
-    );
+    // 髋侧右手（R=+Z）从受技者右大臂下方穿过，严格锚定自己 leftWrist 形成四字扣
+    if (hasFig4) {
+      solveLimbToAnchor(
+        attacker,
+        'armR',
+        attacker,
+        'leftWrist',
+        new THREE.Vector3(defLm.elbowR.x - 0.14, Math.max(0.08, defLm.elbowR.y - 0.10), defLm.elbowR.z + 0.24),
+        new THREE.Vector3(0, -0.015, 0.02),
+      );
+    } else {
+      solveTwoBoneIK(
+        attacker,
+        'armR',
+        atkLmG.shoulderR.clone().add(new THREE.Vector3(0.16, -0.10, 0.14)),
+        new THREE.Vector3(defLm.elbowR.x - 0.08, 0.08, defLm.elbowR.z + 0.16),
+      );
+    }
   },
   activeLimbs: { defender: ['armR'], attacker: ['armL', 'armR', 'torso'], intensity: 0.72 },
   computeForceArrows(defender, _attacker, values, enabledFulcrums) {
@@ -452,11 +467,11 @@ export const kimuraScenario: ScenarioConfig = {
   targetStructureLabel: '右肩后关节囊 / 内旋肌腱受拉区',
   targetStructureDesc: '肩关节向后内旋超过常人约 70° 后，后关节囊与喙突周边负荷快速上升。',
   cameras: {
-    iso: { position: { x: -2.35, y: 1.72, z: 2.08 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
-    front: { position: { x: -0.22, y: 1.00, z: 2.48 }, target: { x: -0.22, y: 0.34, z: -0.10 } },
-    side: { position: { x: -2.65, y: 0.78, z: -0.10 }, target: { x: -0.22, y: 0.32, z: -0.10 } },
-    top: { position: { x: -0.22, y: 2.80, z: 0.16 }, target: { x: -0.22, y: 0.24, z: -0.10 } },
-    closeup: { position: { x: -1.16, y: 0.96, z: 0.72 }, target: { x: -0.32, y: 0.30, z: -0.14 } },
+    iso: { position: { x: 0.38, y: 1.88, z: 1.98 }, target: { x: -0.26, y: 0.28, z: -0.22 } },
+    front: { position: { x: -0.26, y: 1.08, z: 2.48 }, target: { x: -0.26, y: 0.28, z: -0.20 } },
+    side: { position: { x: -2.75, y: 0.88, z: -0.18 }, target: { x: -0.28, y: 0.26, z: -0.18 } },
+    top: { position: { x: -0.26, y: 2.95, z: 0.12 }, target: { x: -0.26, y: 0.24, z: -0.18 } },
+    closeup: { position: { x: -0.18, y: 1.22, z: 1.06 }, target: { x: -0.34, y: 0.26, z: -0.22 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -493,13 +508,14 @@ export const kimuraScenario: ScenarioConfig = {
     const defender = {
       pose: createBasePose({
         pelvisTilt: 0,
-        pelvisSide: hasSh ? -4 : -18,
+        // 采用无万向节四元数：正 pelvisSide 轻滚向左髋，略微抬起右肩留出背后旋转空间不穿垫
+        pelvisSide: hasSh ? 18 : 6,
         spineFlex: 6,
         neckFlex: 10,
-        shoulderFlexR: 16,
-        shoulderAbductR: lerp(-34, -84, flare),
-        shoulderTwistR: lerp(10, 86, back),
-        elbowFlexR: 92,
+        shoulderFlexR: 26,
+        shoulderAbductR: lerp(-46, -80, flare),
+        shoulderTwistR: lerp(10, 72, back),
+        elbowFlexR: 90,
         forearmTwistR: -24,
         shoulderFlexL: 34,
         shoulderAbductL: 22,
@@ -519,7 +535,7 @@ export const kimuraScenario: ScenarioConfig = {
     const attacker = {
       pose: createBasePose({
         pelvisTilt: 158,
-        pelvisTurn: 90,
+        pelvisTurn: 102,
         spineFlex: -6,
         hipFlexR: 62,
         hipAbductR: -20,
@@ -529,9 +545,9 @@ export const kimuraScenario: ScenarioConfig = {
         kneeFlexL: 84,
       }),
       offset: {
-        x: hasSh ? -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth * 0.45 + 0.24) : -(defEnv.chestHalfWidth + 0.62),
+        x: hasSh ? -(defEnv.chestHalfWidth + atkEnv.chestHalfDepth + 0.34) : -(defEnv.chestHalfWidth + 0.72),
         y: defChestTopY + atkEnv.chestHalfDepth * (hasSh ? 0.85 : 1.3),
-        z: -0.32,
+        z: -0.36,
       },
       groundMode: 'pin_contact' as const,
     };
@@ -545,49 +561,52 @@ export const kimuraScenario: ScenarioConfig = {
     const hasLegTorso = enabledFulcrums.has('leg_torso');
 
     // 双膝/脚着地，腿控躯干靠近受技者肩头/腰侧
-    solveLimbIK(
+    solveTwoBoneIK(
       attacker,
       'legR',
-      new THREE.Vector3(atkLm.hipR.x - 0.34, 0.06, defLm.hipR.z + 0.08),
-      new THREE.Vector3(atkLm.hipR.x - 0.14, 0.14, defLm.hipR.z - 0.04),
-      118,
+      new THREE.Vector3(atkLm.hipR.x - 0.36, 0.065, defLm.hipR.z + 0.10),
+      new THREE.Vector3(atkLm.hipR.x - 0.16, 0.14, defLm.hipR.z - 0.04),
+      { maxFlexDeg: 118 },
     );
-    solveLimbIK(
+    solveTwoBoneIK(
       attacker,
       'legL',
       hasLegTorso
-        ? new THREE.Vector3(atkLm.hipL.x - 0.32, 0.06, defLm.head.z - 0.16)
-        : new THREE.Vector3(atkLm.hipL.x - 0.52, 0.06, defLm.head.z - 0.28),
-      new THREE.Vector3(atkLm.hipL.x - 0.16, 0.16, defLm.head.z - 0.08),
-      108,
+        ? new THREE.Vector3(atkLm.hipL.x - 0.34, 0.065, defLm.head.z - 0.18)
+        : new THREE.Vector3(atkLm.hipL.x - 0.56, 0.065, defLm.head.z - 0.30),
+      new THREE.Vector3(atkLm.hipL.x - 0.18, 0.16, defLm.head.z - 0.10),
+      { maxFlexDeg: 108 },
     );
     const minY = attacker.getMinGroundY();
     if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
 
     const atkLmG = attacker.getLandmarks();
-    // 髋侧右手（pelvisTurn 90 下 R=+Z）直接锁握受技者右手腕，头侧左手（L=-Z）穿过右肘弯扣住右手腕成真实木村 4 字！
+    // 严格木村四字扣：髋侧右手锚定受技者 rightWrist，头侧左手从大臂下方穿过锚定自己 rightWrist
     if (hasFig4) {
-      solveLimbIK(
+      solveLimbToAnchor(
         attacker,
         'armR',
-        defLm.wristR.clone().add(new THREE.Vector3(-0.02, 0.03, 0.0)),
-        new THREE.Vector3(defLm.wristR.x - 0.24, defLm.wristR.y + 0.20, defLm.wristR.z + 0.16),
+        defender,
+        'rightWrist',
+        new THREE.Vector3(defLm.wristR.x - 0.24, Math.max(0.24, defLm.wristR.y + 0.18), defLm.wristR.z + 0.18),
+        new THREE.Vector3(-0.01, 0.025, 0),
       );
-      const atkLm2 = attacker.getLandmarks();
-      solveLimbIK(
+      solveLimbToAnchor(
         attacker,
         'armL',
-        atkLm2.wristR.clone().add(new THREE.Vector3(0.0, -0.02, -0.04)),
-        new THREE.Vector3(defLm.elbowR.x - 0.14, defLm.elbowR.y + 0.10, defLm.elbowR.z - 0.16),
+        attacker,
+        'rightWrist',
+        new THREE.Vector3(defLm.elbowR.x - 0.16, Math.max(0.08, defLm.elbowR.y - 0.08), defLm.elbowR.z - 0.22),
+        new THREE.Vector3(0, -0.015, -0.02),
       );
     } else {
-      solveLimbIK(
+      solveTwoBoneIK(
         attacker,
         'armR',
         atkLmG.chest.clone().add(new THREE.Vector3(0.12, -0.10, 0.12)),
         new THREE.Vector3(atkLmG.shoulderR.x + 0.24, atkLmG.chest.y, atkLmG.shoulderR.z),
       );
-      solveLimbIK(
+      solveTwoBoneIK(
         attacker,
         'armL',
         atkLmG.chest.clone().add(new THREE.Vector3(-0.12, -0.10, -0.12)),

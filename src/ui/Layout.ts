@@ -6,6 +6,7 @@ export interface LayoutElements {
   centerToolbarHost: HTMLElement;
   stageRegion: HTMLElement;
   legendAttackerItem: HTMLElement;
+  debugCapsulesBtn: HTMLButtonElement;
   playbackBarHost: HTMLElement;
   sideColumn: HTMLElement;
   tacticalScrollHost: HTMLElement;
@@ -51,7 +52,16 @@ export function createLayout(mount: HTMLElement): LayoutElements {
     <span class="legend-item"><span class="swatch" style="background:#1e2430"></span>关节</span>
   `;
   const legendAttackerItem = legend.querySelector('[data-legend="attacker"]') as HTMLElement;
-  stageRegion.appendChild(legend);
+
+  const debugCapsulesBtn = document.createElement('button');
+  debugCapsulesBtn.type = 'button';
+  debugCapsulesBtn.className = 'stage-debug-toggle';
+  debugCapsulesBtn.dataset.debugCapsulesToggle = 'true';
+  debugCapsulesBtn.setAttribute('aria-pressed', 'false');
+  debugCapsulesBtn.textContent = '胶囊除错: 关';
+  debugCapsulesBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+  stageRegion.append(legend, debugCapsulesBtn);
 
   const playbackBarHost = document.createElement('div');
   playbackBarHost.className = 'playback-bar';
@@ -117,6 +127,7 @@ export function createLayout(mount: HTMLElement): LayoutElements {
     centerToolbarHost,
     stageRegion,
     legendAttackerItem,
+    debugCapsulesBtn,
     playbackBarHost,
     sideColumn,
     tacticalScrollHost,

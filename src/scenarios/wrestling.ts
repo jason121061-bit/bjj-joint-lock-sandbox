@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getBodyEnvelope } from '../body/Mannequin';
-import { solveLimbIK } from '../model/ik';
+import { solveLimbIK, solveLimbToAnchor, solveTwoBoneIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
 import { clamp, evaluateControlMechanics } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
@@ -174,16 +174,19 @@ export const doubleLegScenario: ScenarioConfig = {
     const sprawl = clamp((values.sprawlResist ?? 28) / 100, 0, 1);
     const hasStep = enabledFulcrums.has('lead_step');
     const hasHead = enabledFulcrums.has('head_ribs');
+    const hasCup = enabledFulcrums.has('knee_cup');
 
-    // 受技者受下潜顶推呈现重心后仰、前腿屈膝失衡，防摔时明显后撤降髋
-    const leanBack = (pen * 0.55 + tight * 0.45) * (hasStep ? 18 : 6) - sprawl * 28;
-    const sprawlShift = sprawl * (hasStep ? 0.12 : 0.36);
+    // 连续驱动力：三支点闭合 + 切入深度 + 抱膝收紧，真实把受技者向侧后掀翻
+    const drive =
+      pen * (hasStep ? 1.0 : 0.30) * (hasCup ? 1.0 : 0.40) * (0.40 + 0.60 * tight) * (1 - sprawl * 0.72);
+    const sprawlShift = sprawl * (hasStep ? 0.10 : 0.34);
 
     const defender = {
       pose: createBasePose({
-        pelvisTilt: 96 - leanBack,
-        pelvisTurn: tight * 12,
-        spineFlex: 16 + sprawl * 26,
+        pelvisTilt: 94 - 28 * drive + sprawl * 22,
+        pelvisTurn: tight * 16,
+        pelvisSide: 22 * drive,
+        spineFlex: 14 + sprawl * 24 + 8 * drive,
         neckFlex: 12,
         shoulderFlexR: 52,
         shoulderAbductR: -22,
@@ -191,32 +194,37 @@ export const doubleLegScenario: ScenarioConfig = {
         shoulderFlexL: 52,
         shoulderAbductL: 22,
         elbowFlexL: 58,
-        hipFlexR: 38 + sprawl * 24,
-        hipAbductR: -18,
-        kneeFlexR: 48 + sprawl * 16,
+        hipFlexR: 38 + sprawl * 22 + 10 * drive,
+        hipAbductR: lerp(-26, -16, hasCup ? drive : 0),
+        kneeFlexR: 44 + sprawl * 16 + 10 * drive,
         ankleFlexR: -12,
-        hipFlexL: 44 + sprawl * 28,
-        hipAbductL: 18,
-        kneeFlexL: 52 + sprawl * 14,
+        hipFlexL: 42 + sprawl * 26 + 8 * drive,
+        hipAbductL: lerp(26, 16, hasCup ? drive : 0),
+        kneeFlexL: 48 + sprawl * 14 + 8 * drive,
         ankleFlexL: -16,
       }),
-      offset: { x: 0, y: 0, z: -0.22 - sprawlShift },
+      offset: {
+        x: 0.26 * drive,
+        y: 0,
+        z: -0.22 - sprawlShift - 0.14 * drive,
+      },
       groundMode: 'mat' as const,
     };
 
-    // 施技者严格偏到受技者右侧外缘（头贴外侧肋部，绝不插进裆部/胸口！）
+    // 施技者在受技者右侧外缘（-X），随支点开关真实拉近/远离
     const headSideOffset = hasHead
-      ? -(defEnv.pelvisHalfWidth + atkEnv.headRadius * 0.65)
-      : -(defEnv.pelvisHalfWidth + atkEnv.headRadius * 1.55);
-    const minBodyGap = defEnv.pelvisHalfDepth + atkEnv.chestHalfDepth + 0.12;
-    const shootZ = lerp(minBodyGap + 0.48, minBodyGap + 0.06, pen * (hasStep ? 1 : 0.48));
+      ? -(defEnv.pelvisHalfWidth + atkEnv.headRadius * 0.72 + 0.04)
+      : -(defEnv.pelvisHalfWidth + atkEnv.headRadius * 1.65 + 0.24);
+    const minBodyGap = defEnv.pelvisHalfDepth + atkEnv.chestHalfDepth + 0.14;
+    const shootZ =
+      lerp(minBodyGap + 0.44, minBodyGap + 0.08, pen * (hasStep ? 1 : 0.35)) + (hasStep ? 0 : 0.36);
 
     const attacker = {
       pose: createBasePose({
         pelvisTilt: 142 + lerp(10, 0, pos),
         pelvisTurn: 180 - tight * 8,
-        spineFlex: lerp(22, 8, pos),
-        neckFlex: -lerp(12, 28, pos),
+        spineFlex: lerp(20, 8, pos),
+        neckFlex: hasHead ? -lerp(12, 26, pos) : 14,
         shoulderFlexR: 56,
         shoulderAbductR: -24,
         elbowFlexR: 72,
@@ -232,7 +240,7 @@ export const doubleLegScenario: ScenarioConfig = {
         kneeFlexL: 98,
         ankleFlexL: -24,
       }),
-      offset: { x: headSideOffset, y: 0, z: -0.22 + shootZ },
+      offset: { x: headSideOffset + 0.14 * drive, y: 0, z: -0.22 + shootZ - 0.10 * drive },
       groundMode: 'mat' as const,
     };
 
@@ -241,61 +249,100 @@ export const doubleLegScenario: ScenarioConfig = {
   applyPostPoseIK(defender, attacker, values, enabledFulcrums, body) {
     const defEnv = getBodyEnvelope(body.defenderKg);
     const atkEnv = getBodyEnvelope(body.attackerKg);
-    const defLm = defender.getLandmarks();
-    const atkLm = attacker.getLandmarks();
+    const hasStep = enabledFulcrums.has('lead_step');
+    const hasHead = enabledFulcrums.has('head_ribs');
     const hasCup = enabledFulcrums.has('knee_cup');
+    const pen = clamp((values.penetration ?? 74) / 100, 0, 1);
     const sprawl = clamp((values.sprawlResist ?? 28) / 100, 0, 1);
 
-    // 先做施技者腿部 IK（注意 pelvisTurn 180: R=+X, L=-X）并重新贴地，再求解双手兜膝
-    solveLimbIK(
-      attacker,
-      'legR',
-      new THREE.Vector3(atkLm.hipR.x + 0.02, 0.06, atkLm.pelvis.z - 0.18),
-      new THREE.Vector3(atkLm.hipR.x + 0.04, 0.24, atkLm.pelvis.z - 0.44),
-      125,
-    );
-    solveLimbIK(
-      attacker,
-      'legL',
-      new THREE.Vector3(atkLm.hipL.x - 0.18, 0.065, atkLm.pelvis.z + 0.28),
-      new THREE.Vector3(atkLm.hipL.x - 0.22, 0.42, atkLm.pelvis.z - 0.12),
-      118,
-    );
-    const minY = attacker.getMinGroundY();
-    if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+    const solveLegsAndGround = () => {
+      const defLm0 = defender.getLandmarks();
+      const defMidFootX = (defLm0.ankleR.x + defLm0.ankleL.x) * 0.5;
+      const defMidFootZ = (defLm0.ankleR.z + defLm0.ankleL.z) * 0.5;
+      const atkLm0 = attacker.getLandmarks();
 
+      // 前脚 legR（pelvisTurn=180 下位于 +X）：开启时精准切入对手双脚中心通道后方，避开 thighR
+      const leadTarget = hasStep
+        ? new THREE.Vector3(defMidFootX + 0.16, 0.065, defMidFootZ - 0.14 - pen * 0.10)
+        : new THREE.Vector3(defMidFootX - 0.10, 0.065, defMidFootZ + 0.32);
+      const leadPole = hasStep
+        ? new THREE.Vector3(defMidFootX + 0.16, 0.16, defMidFootZ - 0.36)
+        : new THREE.Vector3(defMidFootX - 0.08, 0.24, defMidFootZ + 0.10);
+
+      solveTwoBoneIK(attacker, 'legR', leadTarget, leadPole, { maxFlexDeg: 128 });
+      solveTwoBoneIK(
+        attacker,
+        'legL',
+        new THREE.Vector3(atkLm0.hipL.x - 0.24, 0.065, atkLm0.pelvis.z + 0.30),
+        new THREE.Vector3(atkLm0.hipL.x - 0.28, 0.42, atkLm0.pelvis.z - 0.10),
+        { maxFlexDeg: 120 },
+      );
+      const minY = attacker.getMinGroundY();
+      if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
+    };
+
+    solveLegsAndGround();
+
+    // 头耳贴肋顶压：开启时将头部水平贴靠 defender.rightRibs；关闭时拉远脱离
+    const defRibs = defender.getAnchorWorldPosition('rightRibs');
+    const atkHead = attacker.getLandmarks().head;
+    if (hasHead) {
+      const targetHead = defRibs.clone().add(new THREE.Vector3(-atkEnv.headRadius * 0.96, 0.02, 0.02));
+      const dx = clamp(targetHead.x - atkHead.x, -0.32, 0.32);
+      const dz = clamp(targetHead.z - atkHead.z, -0.32, 0.32);
+      attacker.translateWorld(dx, 0, dz);
+      solveLegsAndGround();
+    } else if (atkHead.distanceTo(defRibs) < 0.26) {
+      attacker.translateWorld(-0.22, 0, 0.08);
+      solveLegsAndGround();
+    }
+
+    const defLm = defender.getLandmarks();
     const atkLmG = attacker.getLandmarks();
-    // 施技者双臂从受技者双腿**外侧**绕到膝窝后侧，绝不穿过裆部或大腿（L=-X 抱右膝，R=+X 抱左膝）
-    const rKneeCup = hasCup
-      ? new THREE.Vector3(defLm.kneeR.x - defEnv.thighRadius * 0.45, defLm.kneeR.y - 0.02, defLm.kneeR.z - defEnv.thighRadius - 0.02)
-      : new THREE.Vector3(atkLmG.shoulderL.x - 0.14, atkLmG.chest.y - 0.18, atkLmG.chest.z - 0.24);
-    const lKneeCup = hasCup
-      ? new THREE.Vector3(defLm.kneeL.x + defEnv.thighRadius * 0.45, defLm.kneeL.y - 0.02, defLm.kneeL.z - defEnv.thighRadius - 0.02)
-      : new THREE.Vector3(atkLmG.shoulderR.x + 0.14, atkLmG.chest.y - 0.18, atkLmG.chest.z - 0.24);
 
-    solveLimbIK(
-      attacker,
-      'armL',
-      rKneeCup,
-      new THREE.Vector3(defLm.kneeR.x - defEnv.thighRadius - 0.38, defLm.kneeR.y + 0.06, atkLmG.shoulderL.z),
-    );
-    solveLimbIK(
-      attacker,
-      'armR',
-      lKneeCup,
-      new THREE.Vector3(defLm.kneeL.x + defEnv.thighRadius + 0.38, defLm.kneeL.y + 0.06, atkLmG.shoulderR.z),
-    );
+    // 双手兜膝窝：严格使用 solveLimbToAnchor 吸附至 rightKneePit / leftKneePit
+    if (hasCup) {
+      solveLimbToAnchor(
+        attacker,
+        'armL',
+        defender,
+        'rightKneePit',
+        new THREE.Vector3(defLm.kneeR.x - defEnv.thighRadius - 0.44, defLm.kneeR.y + 0.04, atkLmG.shoulderL.z),
+        new THREE.Vector3(0, 0, 0),
+      );
+      solveLimbToAnchor(
+        attacker,
+        'armR',
+        defender,
+        'leftKneePit',
+        new THREE.Vector3(defLm.kneeL.x + defEnv.thighRadius + 0.44, defLm.kneeL.y + 0.04, atkLmG.shoulderR.z),
+        new THREE.Vector3(0, 0, 0),
+      );
+    } else {
+      solveTwoBoneIK(
+        attacker,
+        'armL',
+        atkLmG.chest.clone().add(new THREE.Vector3(-0.20, -0.14, -0.18)),
+        new THREE.Vector3(atkLmG.shoulderL.x - 0.32, atkLmG.shoulderL.y, atkLmG.shoulderL.z),
+      );
+      solveTwoBoneIK(
+        attacker,
+        'armR',
+        atkLmG.chest.clone().add(new THREE.Vector3(0.20, -0.14, -0.18)),
+        new THREE.Vector3(atkLmG.shoulderR.x + 0.32, atkLmG.shoulderR.y, atkLmG.shoulderR.z),
+      );
+    }
 
-    // 受技者双手压向施技者肩背形成防摔框架（R=-X -> 施技者 shoulderL，L=+X -> 施技者 shoulderR）
+    // 受技者双手压向施技者肩背形成防摔框架
     const atkLm2 = attacker.getLandmarks();
     const defFrameY = lerp(atkLm2.shoulderR.y + atkEnv.upperArmRadius + 0.04, atkLm2.chest.y + 0.12, sprawl);
-    solveLimbIK(
+    solveTwoBoneIK(
       defender,
       'armR',
       new THREE.Vector3(atkLm2.shoulderL.x, defFrameY, atkLm2.shoulderL.z),
       new THREE.Vector3(defLm.shoulderR.x - 0.42, defLm.shoulderR.y + 0.06, defLm.shoulderR.z + 0.12),
     );
-    solveLimbIK(
+    solveTwoBoneIK(
       defender,
       'armL',
       new THREE.Vector3(atkLm2.shoulderR.x, defFrameY, atkLm2.shoulderR.z),

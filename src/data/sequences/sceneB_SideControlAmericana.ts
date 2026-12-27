@@ -69,7 +69,7 @@ function applySideControlIK(
   );
 }
 
-/** 抓腕构筑美国锁阶段（左手锚定 rightWrist 钉地，右手从肘下穿过） */
+/** 抓腕构筑美国锁阶段（左手锚定 rightWrist 钉地，右手从肘下穿过扣自己 leftWrist） */
 function applyAmericanaSetupIK(
   defender: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[0],
   attacker: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[1],
@@ -80,75 +80,139 @@ function applyAmericanaSetupIK(
   solveTwoBoneIK(
     attacker,
     'legR',
-    new THREE.Vector3(atkLm.hipR.x - 0.34, 0.06, defLm.hipR.z + 0.14),
+    new THREE.Vector3(atkLm.hipR.x - 0.34, 0.065, defLm.hipR.z + 0.14),
     new THREE.Vector3(atkLm.hipR.x - 0.14, 0.14, defLm.hipR.z),
     { maxFlexDeg: 118 },
   );
   solveTwoBoneIK(
     attacker,
     'legL',
-    new THREE.Vector3(atkLm.hipL.x - 0.42, 0.06, defLm.chest.z - 0.32),
+    new THREE.Vector3(atkLm.hipL.x - 0.42, 0.065, defLm.chest.z - 0.32),
     new THREE.Vector3(atkLm.hipL.x - 0.22, 0.14, defLm.chest.z - 0.24),
     { maxFlexDeg: 96 },
   );
   groundMannequin(attacker);
 
-  const atkG = attacker.getLandmarks();
   solveLimbToAnchor(
     attacker,
     'armL',
     defender,
     'rightWrist',
-    new THREE.Vector3(defLm.elbowR.x - 0.18, 0.22, defLm.head.z - 0.16),
-    new THREE.Vector3(-0.02, 0.02, 0.0),
+    new THREE.Vector3(defLm.elbowR.x - 0.20, Math.max(0.24, defLm.elbowR.y + 0.16), defLm.head.z - 0.20),
+    new THREE.Vector3(0, 0.025, 0),
   );
-  solveTwoBoneIK(
+  solveLimbToAnchor(
     attacker,
     'armR',
-    defLm.elbowR.clone().add(new THREE.Vector3(-0.02, -0.02, 0.04)),
-    new THREE.Vector3(atkG.shoulderR.x + 0.12, 0.14, defLm.elbowR.z + 0.18),
+    attacker,
+    'leftWrist',
+    new THREE.Vector3(defLm.elbowR.x - 0.14, Math.max(0.08, defLm.elbowR.y - 0.10), defLm.elbowR.z + 0.24),
+    new THREE.Vector3(0, -0.015, 0.02),
   );
 }
 
-/** 分支 1（最优解）：贴肘护腕（左腕锚右腕）+ 桥顶虾行塞入膝盾顶对方 hipRight */
-function applyShrimpHalfGuardIK(
+/** 支撑函数：保持上位侧控者双膝与脚背扎实着地 */
+function groundSideControlAttackerLegs(
   defender: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[0],
   attacker: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[1],
 ): void {
   const defLm = defender.getLandmarks();
   const atkLm = attacker.getLandmarks();
-
   solveTwoBoneIK(
     attacker,
     'legR',
-    new THREE.Vector3(atkLm.hipR.x - 0.32, 0.06, defLm.hipR.z + 0.16),
-    new THREE.Vector3(atkLm.hipR.x - 0.12, 0.16, defLm.hipR.z),
+    new THREE.Vector3(atkLm.hipR.x - 0.34, 0.065, defLm.hipR.z + 0.16),
+    new THREE.Vector3(atkLm.hipR.x - 0.14, 0.16, defLm.hipR.z),
     { maxFlexDeg: 118 },
   );
   solveTwoBoneIK(
     attacker,
     'legL',
-    new THREE.Vector3(atkLm.hipL.x - 0.38, 0.06, defLm.chest.z - 0.24),
-    new THREE.Vector3(atkLm.hipL.x - 0.18, 0.18, defLm.chest.z - 0.14),
+    new THREE.Vector3(atkLm.hipL.x - 0.40, 0.065, defLm.chest.z - 0.26),
+    new THREE.Vector3(atkLm.hipL.x - 0.20, 0.16, defLm.chest.z - 0.16),
     { maxFlexDeg: 98 },
   );
   groundMannequin(attacker);
+}
 
+/** 分支 1 Step 5：先建立颈部与髋部肘腕框架（Frame），随 t 平滑融合且绝不提前弹入膝盾 */
+function applyShrimpFrameIK(
+  defender: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[0],
+  attacker: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[1],
+  t: number,
+): void {
+  groundSideControlAttackerLegs(defender, attacker);
+  const defLm = defender.getLandmarks();
+  const w = Math.min(1, Math.max(0.15, t));
+
+  // 远侧左手架向对手颈侧防压脸（Neck Frame）
   solveLimbToAnchor(
     defender,
     'armL',
-    defender,
-    'rightWrist',
-    new THREE.Vector3(defLm.chest.x + 0.22, defLm.chest.y + 0.16, defLm.chest.z + 0.08),
-    new THREE.Vector3(0.02, 0.02, 0.0),
+    attacker,
+    'neckRight',
+    new THREE.Vector3(defLm.chest.x - 0.08, defLm.chest.y + 0.28, defLm.head.z - 0.14),
+    new THREE.Vector3(0.03, 0.02, 0.02),
+    { weight: w },
   );
+  // 近侧右肘贴肋、右手腕架向对手髋侧（Hip Frame）
+  solveLimbToAnchor(
+    defender,
+    'armR',
+    attacker,
+    'hipRight',
+    new THREE.Vector3(defLm.shoulderR.x + 0.04, defLm.pelvis.y + 0.24, defLm.pelvis.z + 0.16),
+    new THREE.Vector3(0.04, 0.03, 0.02),
+    { weight: w },
+  );
+}
+
+/** 分支 1 Step 6：维持颈/髋框架并随 t 平滑切入右膝盾（Knee Shield）完成回防 */
+function applyShrimpKneeShieldIK(
+  defender: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[0],
+  attacker: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[1],
+  t: number,
+  user: FighterProfile,
+  opponent: FighterProfile,
+): void {
+  groundSideControlAttackerLegs(defender, attacker);
+  const defEnv = getBodyEnvelopeFromProfile(user);
+  const oppEnv = getBodyEnvelopeFromProfile(opponent);
+  const defLm = defender.getLandmarks();
   const atkHipR = attacker.getAnchorWorldPosition('hipRight');
+  const w = Math.min(1, Math.max(0.15, t));
+
+  // 维持 Step 5 颈部与髋部框架
+  solveLimbToAnchor(
+    defender,
+    'armL',
+    attacker,
+    'neckRight',
+    new THREE.Vector3(defLm.chest.x - 0.08, defLm.chest.y + 0.28, defLm.head.z - 0.14),
+    new THREE.Vector3(0.03, 0.02, 0.02),
+    { weight: 1 },
+  );
+  solveLimbToAnchor(
+    defender,
+    'armR',
+    attacker,
+    'hipRight',
+    new THREE.Vector3(defLm.shoulderR.x + 0.04, defLm.pelvis.y + 0.24, defLm.pelvis.z + 0.16),
+    new THREE.Vector3(0.04, 0.03, 0.02),
+    { weight: 1 },
+  );
+
+  // 膝盾沿双方胸腹空隙平滑切入，绝不瞬移或穿地
   solveTwoBoneIK(
     defender,
     'legR',
-    new THREE.Vector3(atkHipR.x + 0.04, Math.max(0.16, atkHipR.y - 0.08), atkHipR.z + 0.08),
-    new THREE.Vector3(atkHipR.x + 0.08, 0.44, defLm.pelvis.z - 0.16),
-    { maxFlexDeg: 124 },
+    new THREE.Vector3(defLm.pelvis.x - 0.08, 0.16, defLm.pelvis.z + 0.24),
+    new THREE.Vector3(
+      atkHipR.x + oppEnv.pelvisHalfWidth + defEnv.thighRadius + 0.14,
+      0.44,
+      atkHipR.z - 0.06,
+    ),
+    { maxFlexDeg: 126, weight: w },
   );
 }
 
@@ -454,23 +518,23 @@ export const sceneBSideControlAmericana: TechniqueEntry = {
         {
           id: 'sc_b1_tuck',
           stepNumber: 5,
-          title: '侧身收肘 + 左手扣紧己腕',
-          commentary: '先转髋面向对手，把被抓的右肘死死拉回肋骨侧，左手扣住自己右手腕，立刻消掉美国锁扭矩。',
+          title: '建立颈/髋框架 + 侧身虾行撤臀',
+          commentary: '先转髋面向对手，左前臂架住对手颈侧防压脸、右肘贴肋架住髋部，同时臀部后撤拉开空间。',
           durationSec: 1.0,
           collisionMode: 'top_pin',
           cameraTargetY: 0.28,
-          activeLimbs: { defender: ['armR', 'armL', 'legR'], attacker: ['torso'], intensity: 0.70 },
+          activeLimbs: { defender: ['armR', 'armL', 'torso'], attacker: ['torso'], intensity: 0.70 },
           computeForceArrows: shrimpArrows,
           keyframe: {
             defender: {
               pose: createBasePose({
-                pelvisTilt: 0, pelvisSide: -24, spineFlex: 10, neckTurn: -10,
+                pelvisTilt: 0, pelvisSide: -32, spineFlex: 12, neckTurn: -14,
                 shoulderFlexR: 48, shoulderAbductR: -18, elbowFlexR: 112,
                 shoulderFlexL: 62, shoulderAbductL: 16, elbowFlexL: 92,
-                hipFlexR: 68, hipAbductR: -14, kneeFlexR: 98,
+                hipFlexR: 72, hipAbductR: -18, kneeFlexR: 100,
                 hipFlexL: 62, hipAbductL: 16, kneeFlexL: 94,
               }),
-              offset: { x: 0.04, y: 0, z: 0 },
+              offset: { x: 0.16, y: 0, z: 0.06 },
               groundMode: 'mat',
             },
             attacker: {
@@ -479,17 +543,17 @@ export const sceneBSideControlAmericana: TechniqueEntry = {
                 hipFlexR: 62, hipAbductR: -20, kneeFlexR: 96,
                 hipFlexL: 42, hipAbductL: 24, kneeFlexL: 68,
               }),
-              offset: { x: -0.58, y: 0.46, z: -0.28 },
+              offset: { x: -0.62, y: 0.46, z: -0.26 },
               groundMode: 'pin_contact',
             },
-            postIK: applyShrimpHalfGuardIK,
+            postIK: applyShrimpFrameIK,
           },
         },
         {
           id: 'sc_b1_shield',
           stepNumber: 6,
-          title: '桥顶虾行塞入膝盾回半防',
-          commentary: '向后虾行拉开胸距，把近侧右膝滑进双方腹部之间建立膝盾，成功解除美国锁与压扁威胁！',
+          title: '膝盖切入 Knee Shield 完成回防',
+          commentary: '维持肘腕框架，把近侧右膝顺着拉开的胸腹空隙切入建立膝盾，成功解除压扁与美国锁威胁！',
           durationSec: 1.2,
           collisionMode: 'top_pin',
           cameraTargetY: 0.30,
@@ -498,25 +562,25 @@ export const sceneBSideControlAmericana: TechniqueEntry = {
           keyframe: {
             defender: {
               pose: createBasePose({
-                pelvisTilt: 0, pelvisSide: -40, spineFlex: 14, neckTurn: -18,
+                pelvisTilt: 0, pelvisSide: -48, spineFlex: 16, neckTurn: -22,
                 shoulderFlexR: 54, shoulderAbductR: -16, elbowFlexR: 110,
                 shoulderFlexL: 64, shoulderAbductL: 18, elbowFlexL: 88,
-                hipFlexR: 88, hipAbductR: -12, kneeFlexR: 114,
+                hipFlexR: 92, hipAbductR: -16, kneeFlexR: 112,
                 hipFlexL: 64, hipAbductL: 14, kneeFlexL: 92,
               }),
-              offset: { x: 0.16, y: 0, z: 0.06 },
+              offset: { x: 0.28, y: 0, z: 0.10 },
               groundMode: 'mat',
             },
             attacker: {
               pose: createBasePose({
-                pelvisTilt: 158, pelvisTurn: 90, spineFlex: 2,
+                pelvisTilt: 154, pelvisTurn: 90, spineFlex: 4,
                 hipFlexR: 68, hipAbductR: -20, kneeFlexR: 96,
                 hipFlexL: 48, hipAbductL: 24, kneeFlexL: 74,
               }),
-              offset: { x: -0.52, y: 0.46, z: -0.20 },
+              offset: { x: -0.58, y: 0.46, z: -0.22 },
               groundMode: 'pin_contact',
             },
-            postIK: applyShrimpHalfGuardIK,
+            postIK: applyShrimpKneeShieldIK,
           },
         },
       ],
@@ -650,7 +714,7 @@ export const sceneBSideControlAmericana: TechniqueEntry = {
           keyframe: {
             defender: {
               pose: createBasePose({
-                pelvisTilt: 148, pelvisSide: 32, spineFlex: 18,
+                pelvisTilt: 0, pelvisSide: 108, spineFlex: 18,
                 shoulderFlexR: 42, elbowFlexR: 92,
                 shoulderFlexL: 42, elbowFlexL: 92,
                 hipFlexR: 72, kneeFlexR: 98,

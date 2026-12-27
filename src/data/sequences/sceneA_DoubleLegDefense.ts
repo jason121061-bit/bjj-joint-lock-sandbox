@@ -14,73 +14,86 @@ function vTuple(v: THREE.Vector3): { x: number; y: number; z: number } {
   return { x: v.x, y: v.y, z: v.z };
 }
 
-/** 站立下潜时双手绕外侧兜膝窝（锚定 rightKneePit / leftKneePit，头耳贴 rightRibs） */
+/** 站立下潜时前脚深入对手双脚连线后方、头耳贴 rightRibs、双手锚定 rightKneePit / leftKneePit */
 function applyDoubleLegShotIK(
   defender: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[0],
   attacker: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[1],
   t: number,
   user: FighterProfile,
+  opponent: FighterProfile,
 ): void {
   const defEnv = getBodyEnvelopeFromProfile(user);
-  const defLm = defender.getLandmarks();
-  const atkLm = attacker.getLandmarks();
-
-  // 施技者 pelvisTurn=180 -> R=+X(对左膝), L=-X(对右膝)
+  const oppEnv = getBodyEnvelopeFromProfile(opponent);
   const reachFactor = Math.max(0, Math.min(1, t));
-  if (reachFactor > 0.15) {
-    solveTwoBoneIK(
-      attacker,
-      'legR',
-      new THREE.Vector3(atkLm.hipR.x + 0.04, 0.06, atkLm.pelvis.z - 0.18),
-      new THREE.Vector3(atkLm.hipR.x + 0.06, 0.24, atkLm.pelvis.z - 0.44),
-      { maxFlexDeg: 125 },
-    );
-    solveTwoBoneIK(
-      attacker,
-      'legL',
-      new THREE.Vector3(atkLm.hipL.x - 0.18, 0.065, atkLm.pelvis.z + 0.28),
-      new THREE.Vector3(atkLm.hipL.x - 0.22, 0.42, atkLm.pelvis.z - 0.12),
-      { maxFlexDeg: 118 },
-    );
-    groundMannequin(attacker);
+  if (reachFactor <= 0.15) return;
 
-    const atkG = attacker.getLandmarks();
-    const w = Math.min(1, Math.max(0.25, reachFactor));
-    solveLimbToAnchor(
-      attacker,
-      'armL',
-      defender,
-      'rightKneePit',
-      new THREE.Vector3(defLm.kneeR.x - defEnv.thighRadius - 0.36, defLm.kneeR.y + 0.06, atkG.shoulderL.z),
-      new THREE.Vector3(-defEnv.thighRadius * 0.25, -0.01, -0.02),
-      { weight: w },
-    );
-    solveLimbToAnchor(
-      attacker,
-      'armR',
-      defender,
-      'leftKneePit',
-      new THREE.Vector3(defLm.kneeL.x + defEnv.thighRadius + 0.36, defLm.kneeL.y + 0.06, atkG.shoulderR.z),
-      new THREE.Vector3(defEnv.thighRadius * 0.25, -0.01, -0.02),
-      { weight: w },
-    );
+  const defLm = defender.getLandmarks();
+  const defMidFootX = (defLm.ankleR.x + defLm.ankleL.x) * 0.5;
+  const defMidFootZ = (defLm.ankleR.z + defLm.ankleL.z) * 0.5;
 
-    // 我方双手压住对手双肩形成防摔框架（R=-X -> atk.shoulderL, L=+X -> atk.shoulderR）
-    solveTwoBoneIK(
-      defender,
-      'armR',
-      new THREE.Vector3(atkG.shoulderL.x, atkG.shoulderL.y + 0.04, atkG.shoulderL.z),
-      new THREE.Vector3(defLm.shoulderR.x - 0.38, defLm.shoulderR.y + 0.08, defLm.shoulderR.z + 0.12),
-      { weight: w },
-    );
-    solveTwoBoneIK(
-      defender,
-      'armL',
-      new THREE.Vector3(atkG.shoulderR.x, atkG.shoulderR.y + 0.04, atkG.shoulderR.z),
-      new THREE.Vector3(defLm.shoulderL.x + 0.38, defLm.shoulderL.y + 0.08, defLm.shoulderL.z + 0.12),
-      { weight: w },
-    );
-  }
+  // 头耳贴合对方 rightRibs（平移至贴合但绝不穿胸）
+  const defRibs = defender.getAnchorWorldPosition('rightRibs');
+  const atkHead = attacker.getLandmarks().head;
+  const targetHead = defRibs.clone().add(new THREE.Vector3(-(oppEnv.headRadius + 0.03), 0.02, 0.06));
+  const dx = Math.max(-0.22, Math.min(0.22, targetHead.x - atkHead.x));
+  const dz = Math.max(-0.26, Math.min(0.26, targetHead.z - atkHead.z));
+  attacker.translateWorld(dx * reachFactor, 0, dz * reachFactor);
+
+  const atkLm = attacker.getLandmarks();
+  // 前导腿 legR（pelvisTurn=180 下在 +X）深入对手双脚连线中心线后方
+  solveTwoBoneIK(
+    attacker,
+    'legR',
+    new THREE.Vector3(defMidFootX + 0.02, 0.065, defMidFootZ - 0.14 * reachFactor),
+    new THREE.Vector3(defMidFootX + 0.02, 0.16, defMidFootZ - 0.36),
+    { maxFlexDeg: 126 },
+  );
+  // 后腿 legL 在外侧 -X 支撑蹬地
+  solveTwoBoneIK(
+    attacker,
+    'legL',
+    new THREE.Vector3(atkLm.hipL.x - 0.24, 0.065, atkLm.pelvis.z + 0.30),
+    new THREE.Vector3(atkLm.hipL.x - 0.28, 0.42, atkLm.pelvis.z - 0.10),
+    { maxFlexDeg: 118 },
+  );
+  groundMannequin(attacker);
+
+  const atkG = attacker.getLandmarks();
+  const w = Math.min(1, Math.max(0.25, reachFactor));
+  solveLimbToAnchor(
+    attacker,
+    'armL',
+    defender,
+    'rightKneePit',
+    new THREE.Vector3(defLm.kneeR.x - defEnv.thighRadius - 0.44, defLm.kneeR.y + 0.04, atkG.shoulderL.z),
+    new THREE.Vector3(-defEnv.thighRadius * 0.20, -0.01, -0.02),
+    { weight: w },
+  );
+  solveLimbToAnchor(
+    attacker,
+    'armR',
+    defender,
+    'leftKneePit',
+    new THREE.Vector3(defLm.kneeL.x + defEnv.thighRadius + 0.44, defLm.kneeL.y + 0.04, atkG.shoulderR.z),
+    new THREE.Vector3(defEnv.thighRadius * 0.20, -0.01, -0.02),
+    { weight: w },
+  );
+
+  // 我方双手压住对手双肩形成防摔框架（R=-X -> atk.shoulderL, L=+X -> atk.shoulderR）
+  solveTwoBoneIK(
+    defender,
+    'armR',
+    new THREE.Vector3(atkG.shoulderL.x, atkG.shoulderL.y + 0.04, atkG.shoulderL.z),
+    new THREE.Vector3(defLm.shoulderR.x - 0.42, defLm.shoulderR.y + 0.08, defLm.shoulderR.z + 0.12),
+    { weight: w },
+  );
+  solveTwoBoneIK(
+    defender,
+    'armL',
+    new THREE.Vector3(atkG.shoulderR.x, atkG.shoulderR.y + 0.04, atkG.shoulderR.z),
+    new THREE.Vector3(defLm.shoulderL.x + 0.42, defLm.shoulderL.y + 0.08, defLm.shoulderL.z + 0.12),
+    { weight: w },
+  );
 }
 
 /** 落地决策点：我方刚倒地，对手跪在我方双腿前准备压髋过腿 */
@@ -130,67 +143,85 @@ function applyLandedFrameIK(
   );
 }
 
-/** 分支 1：封闭防守双脚绕腰后扣踝（锚定 lowerBackCenter + 双膝 Pole Vector 强外展绝不穿骨盆） */
+/** 分支 1：封闭防守双大腿外展 >45° 绕过对手腰外侧，双脚踝在 lowerBackCenter 后方交叉扣紧 */
 export function applyClosedGuardIK(
   defender: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[0],
   attacker: Parameters<NonNullable<TechniqueEntry['introSteps'][0]['keyframe']['postIK']>>[1],
-  _t: number,
-  _user: FighterProfile,
+  t: number,
+  user: FighterProfile,
   opponent: FighterProfile,
 ): void {
+  const defEnv = getBodyEnvelopeFromProfile(user);
   const oppEnv = getBodyEnvelopeFromProfile(opponent);
   const defLm = defender.getLandmarks();
   const atkLm0 = attacker.getLandmarks();
 
-  // 将对手骨盆先压至真实跪坐高度（按身高自适应），避免脚尖顶起飘空
+  // 将对手骨盆压至真实跪坐高度（按身高自适应），双膝稳落垫面
   const targetPelvisY = oppEnv.thighLen * 0.94;
   attacker.translateWorld(0, targetPelvisY - atkLm0.pelvis.y, 0);
-  const atkLm = attacker.getLandmarks();
+  const atkLmPre = attacker.getLandmarks();
+  const kneeX = oppEnv.pelvisHalfWidth * 0.68;
 
-  // 对手双膝与脚背平贴垫面（pelvisTurn=180: R=+X, L=-X）
   solveTwoBoneIK(
     attacker,
     'legR',
-    new THREE.Vector3(atkLm.hipR.x + 0.05, 0.075, atkLm.pelvis.z + oppEnv.shinLen * 0.76),
-    new THREE.Vector3(atkLm.hipR.x + 0.14, 0.085, atkLm.pelvis.z - oppEnv.thighLen * 0.42),
+    new THREE.Vector3(kneeX, 0.068, atkLmPre.pelvis.z + oppEnv.shinLen * 0.78),
+    new THREE.Vector3(kneeX + 0.02, 0.08, atkLmPre.pelvis.z - oppEnv.thighLen * 0.28),
     { maxFlexDeg: 130 },
   );
   solveTwoBoneIK(
     attacker,
     'legL',
-    new THREE.Vector3(atkLm.hipL.x - 0.05, 0.075, atkLm.pelvis.z + oppEnv.shinLen * 0.76),
-    new THREE.Vector3(atkLm.hipL.x - 0.14, 0.085, atkLm.pelvis.z - oppEnv.thighLen * 0.42),
+    new THREE.Vector3(-kneeX, 0.068, atkLmPre.pelvis.z + oppEnv.shinLen * 0.78),
+    new THREE.Vector3(-(kneeX + 0.02), 0.08, atkLmPre.pelvis.z - oppEnv.thighLen * 0.28),
     { maxFlexDeg: 130 },
   );
   groundMannequin(attacker);
 
-  // 注意坐标系：attacker pelvisTurn=180 -> hipLeft 在 -X，hipRight 在 +X，neckRight 在 +X，leftWrist 在 -X
-  const atkHipLeft = attacker.getAnchorWorldPosition('hipLeft');
-  const atkHipRight = attacker.getAnchorWorldPosition('hipRight');
-  const atkLowerBack = attacker.getAnchorWorldPosition('lowerBackCenter');
-  const atkPelv = attacker.getLandmarks().pelvis;
+  const atkLm = attacker.getLandmarks();
+  const backDir = new THREE.Vector3(0, 0, -1).applyQuaternion(atkLm.pelvisQuat).normalize();
+  const waistCenter = new THREE.Vector3(atkLm.pelvis.x, Math.max(0.32, atkLm.pelvis.y - 0.08), atkLm.pelvis.z);
+  const midZ = (defLm.pelvis.z + atkLm.pelvis.z) * 0.5 - 0.04;
+  const wideX = oppEnv.pelvisHalfWidth + defEnv.thighRadius + 1.05;
+  const poleY = Math.max(0.42, atkLm.pelvis.y + 0.04);
+  const w = Math.min(1, Math.max(0.25, t));
 
-  // 扣踝高度对齐腰带线，双膝 Pole Vector 向两侧大幅外展包住骨盆
-  const beltY = Math.min(atkLowerBack.y, atkPelv.y + 0.04);
-  const beltDeltaY = beltY - atkLowerBack.y;
+  const postDist = oppEnv.pelvisHalfDepth + defEnv.shinRadius + 0.07;
+  const ankTargetR = waistCenter.clone().addScaledVector(backDir, postDist).add(new THREE.Vector3(0.03, -0.02, 0));
+  const ankTargetL = waistCenter.clone().addScaledVector(backDir, postDist + 0.04).add(new THREE.Vector3(-0.03, 0.03, 0));
 
-  solveLimbToAnchor(
+  // 极端体型差（如 165/60 vs 195/115）钳位踝目标距离，确保双膝始终保持弯曲并从腰外侧绕过
+  const maxWrapDist = (defEnv.thighLen + defEnv.shinLen) * 0.88;
+  const clampToWaistLateral = (hip: THREE.Vector3, target: THREE.Vector3, sideSign: number) => {
+    if (hip.distanceTo(target) > maxWrapDist) {
+      target.set(
+        atkLm.pelvis.x + sideSign * oppEnv.pelvisHalfWidth * 0.35,
+        waistCenter.y,
+        atkLm.pelvis.z + oppEnv.pelvisHalfDepth * 0.45,
+      );
+      const dir = target.clone().sub(hip);
+      if (dir.length() > maxWrapDist) {
+        target.copy(hip).addScaledVector(dir.normalize(), maxWrapDist);
+      }
+    }
+  };
+  clampToWaistLateral(defLm.hipR, ankTargetR, -1);
+  clampToWaistLateral(defLm.hipL, ankTargetL, 1);
+
+  // 双膝 Pole Vector 极度外展微抬，确保大腿从腰两侧外缘绕过、膝距大于对手骨盆宽
+  solveTwoBoneIK(
     defender,
     'legR',
-    attacker,
-    'lowerBackCenter',
-    new THREE.Vector3(atkHipLeft.x - 0.65, atkPelv.y - 0.04, atkHipLeft.z - 0.04),
-    new THREE.Vector3(0.02, beltDeltaY, 0.03),
-    { maxFlexDeg: 128 },
+    ankTargetR,
+    new THREE.Vector3(-wideX, poleY, midZ),
+    { maxFlexDeg: 138, weight: w },
   );
-  solveLimbToAnchor(
+  solveTwoBoneIK(
     defender,
     'legL',
-    attacker,
-    'lowerBackCenter',
-    new THREE.Vector3(atkHipRight.x + 0.65, atkPelv.y - 0.04, atkHipRight.z - 0.04),
-    new THREE.Vector3(-0.02, beltDeltaY + 0.02, 0.06),
-    { maxFlexDeg: 128 },
+    ankTargetL,
+    new THREE.Vector3(wideX, poleY, midZ),
+    { maxFlexDeg: 138, weight: w },
   );
 
   // 左手扣对手 neckRight 下拉破姿，右手抓对手 leftWrist 防撑起
@@ -199,15 +230,18 @@ export function applyClosedGuardIK(
     'armL',
     attacker,
     'neckRight',
-    new THREE.Vector3(defLm.shoulderL.x + 0.28, defLm.chest.y + 0.24, defLm.chest.z + 0.14),
+    new THREE.Vector3(defLm.shoulderL.x + 0.34, defLm.chest.y + 0.24, defLm.chest.z + 0.14),
     new THREE.Vector3(0, 0.04, 0.04),
+    { weight: w },
   );
   solveLimbToAnchor(
     defender,
     'armR',
     attacker,
     'leftWrist',
-    new THREE.Vector3(defLm.shoulderR.x - 0.28, defLm.chest.y + 0.12, defLm.chest.z + 0.12),
+    new THREE.Vector3(defLm.shoulderR.x - 0.34, defLm.chest.y + 0.14, defLm.chest.z + 0.12),
+    undefined,
+    { weight: w },
   );
 }
 
@@ -557,20 +591,20 @@ export const sceneADoubleLegDefense: TechniqueEntry = {
           keyframe: {
             defender: {
               pose: createBasePose({
-                pelvisTilt: -8, spineFlex: 18, neckFlex: 18,
-                hipFlexR: 92, hipAbductR: -28, kneeFlexR: 84,
-                hipFlexL: 92, hipAbductL: 28, kneeFlexL: 84,
+                pelvisTilt: -2, spineFlex: 18, neckFlex: 18,
+                hipFlexR: 88, hipAbductR: -56, kneeFlexR: 88,
+                hipFlexL: 88, hipAbductL: 56, kneeFlexL: 88,
               }),
-              offset: { x: 0, y: 0, z: -0.16 },
+              offset: { x: 0, y: 0, z: -0.12 },
               groundMode: 'mat',
             },
             attacker: {
               pose: createBasePose({
-                pelvisTilt: 108, pelvisTurn: 180, spineFlex: 18, neckFlex: 10,
+                pelvisTilt: 102, pelvisTurn: 180, spineFlex: 14, neckFlex: 10,
                 hipFlexR: 92, hipAbductR: -18, kneeFlexR: 110, ankleFlexR: -68,
                 hipFlexL: 92, hipAbductL: 18, kneeFlexL: 110, ankleFlexL: -68,
               }),
-              offset: { x: 0, y: 0, z: 0.10 },
+              offset: { x: 0, y: 0, z: 0.16 },
               groundMode: 'mat',
             },
             postIK: applyClosedGuardIK,
@@ -589,20 +623,20 @@ export const sceneADoubleLegDefense: TechniqueEntry = {
           keyframe: {
             defender: {
               pose: createBasePose({
-                pelvisTilt: -10, spineFlex: 22, neckFlex: 20,
-                hipFlexR: 96, hipAbductR: -22, kneeFlexR: 92,
-                hipFlexL: 96, hipAbductL: 22, kneeFlexL: 92,
+                pelvisTilt: -2, spineFlex: 18, neckFlex: 20,
+                hipFlexR: 88, hipAbductR: -56, kneeFlexR: 88,
+                hipFlexL: 88, hipAbductL: 56, kneeFlexL: 88,
               }),
-              offset: { x: 0, y: 0, z: -0.16 },
+              offset: { x: 0, y: 0, z: -0.12 },
               groundMode: 'mat',
             },
             attacker: {
               pose: createBasePose({
-                pelvisTilt: 122, pelvisTurn: 180, spineFlex: 24, neckFlex: 14,
+                pelvisTilt: 112, pelvisTurn: 180, spineFlex: 18, neckFlex: 14,
                 hipFlexR: 96, hipAbductR: -18, kneeFlexR: 114, ankleFlexR: -68,
                 hipFlexL: 96, hipAbductL: 18, kneeFlexL: 114, ankleFlexL: -68,
               }),
-              offset: { x: 0, y: 0, z: 0.10 },
+              offset: { x: 0, y: 0, z: 0.16 },
               groundMode: 'mat',
             },
             postIK: applyClosedGuardIK,

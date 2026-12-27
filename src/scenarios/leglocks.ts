@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getBodyEnvelope } from '../body/Mannequin';
-import { solveLimbIK } from '../model/ik';
+import { solveLimbIK, solveLimbToAnchor, solveTwoBoneIK } from '../model/ik';
 import { createBasePose, lerp } from '../model/kinematics';
 import { clamp, evaluateInsideHeelHookMechanics, evaluatePainFirstJointLock } from '../model/mechanics';
 import type { EscapeFrameResult, ScenarioConfig } from '../model/types';
@@ -127,11 +127,11 @@ export const insideHeelHookScenario: ScenarioConfig = {
   targetStructureLabel: '右膝前交叉韧带 (ACL) / 内侧副韧带 (MCL)',
   targetStructureDesc: '内侧足跟勾常出现“还不怎么痛，但膝部韧带已进入高负荷”的静默撕裂风险。',
   cameras: {
-    iso: { position: { x: 1.85, y: 1.62, z: 2.18 }, target: { x: -0.22, y: 0.34, z: 0.44 } },
-    front: { position: { x: -0.22, y: 0.92, z: 2.48 }, target: { x: -0.22, y: 0.32, z: 0.44 } },
-    side: { position: { x: -2.55, y: 0.78, z: 0.46 }, target: { x: -0.22, y: 0.32, z: 0.44 } },
-    top: { position: { x: -0.22, y: 2.85, z: 0.62 }, target: { x: -0.22, y: 0.24, z: 0.42 } },
-    closeup: { position: { x: -1.16, y: 0.82, z: 1.24 }, target: { x: -0.20, y: 0.32, z: 0.64 } },
+    iso: { position: { x: 2.05, y: 1.82, z: 2.48 }, target: { x: -0.22, y: 0.34, z: 0.34 } },
+    front: { position: { x: -0.22, y: 0.96, z: 2.65 }, target: { x: -0.22, y: 0.32, z: 0.36 } },
+    side: { position: { x: -2.75, y: 0.85, z: 0.36 }, target: { x: -0.22, y: 0.32, z: 0.36 } },
+    top: { position: { x: -0.22, y: 3.25, z: 0.38 }, target: { x: -0.22, y: 0.24, z: 0.22 } },
+    closeup: { position: { x: -1.16, y: 0.86, z: 1.32 }, target: { x: -0.24, y: 0.32, z: 0.58 } },
   },
   evaluate(values, enabledFulcrums, gripId, body) {
     const grip = this.grips.find((g) => g.id === gripId) ?? this.grips[0];
@@ -164,35 +164,36 @@ export const insideHeelHookScenario: ScenarioConfig = {
         shoulderFlexL: 34,
         shoulderAbductL: 24,
         elbowFlexL: 62,
-        hipFlexR: 52,
-        hipAbductR: -10,
-        kneeFlexR: 48,
+        hipFlexR: 48,
+        hipAbductR: -18,
+        kneeFlexR: 52,
         tibiaTwistR: twist,
-        ankleFlexR: -16,
-        hipFlexL: 62,
-        hipAbductL: 22,
-        kneeFlexL: 92,
+        ankleFlexR: -18,
+        hipFlexL: 64,
+        hipAbductL: 30,
+        kneeFlexL: 98,
       }),
       offset: { x: 0, y: 0, z: 0 },
       groundMode: 'mat' as const,
     };
 
-    // 施技者坐入鞍位/411（Inside Ashi Garami），在受技者右腿外侧按体型保持真实间距
-    const atkX = -(defEnv.thighRadius + atkEnv.pelvisHalfDepth + (hasKneeLine ? 0.30 : 0.62));
+    // 施技者面向 +X 低坐含胸前倾：腋窝紧贴受技者脚尖外侧，双腿上下夹锁零穿模
+    const atkX = -(defEnv.thighRadius + atkEnv.pelvisHalfDepth + (hasKneeLine ? 0.34 : 0.64));
     const attacker = {
       pose: createBasePose({
-        pelvisTilt: 42,
-        pelvisTurn: 112,
-        spineFlex: 16,
-        neckFlex: 14,
-        hipFlexR: 84,
-        hipAbductR: -18,
-        kneeFlexR: 92,
-        hipFlexL: 84,
-        hipAbductL: 18,
-        kneeFlexL: 88,
+        pelvisTilt: 44,
+        pelvisTurn: 96,
+        pelvisSide: -10,
+        spineFlex: 48,
+        neckFlex: 12,
+        hipFlexR: 78,
+        hipAbductR: -16,
+        kneeFlexR: 86,
+        hipFlexL: 78,
+        hipAbductL: 16,
+        kneeFlexL: 86,
       }),
-      offset: { x: atkX, y: 0, z: 0.62 },
+      offset: { x: atkX, y: 0, z: 0.66 },
       groundMode: 'mat' as const,
     };
 
@@ -200,54 +201,71 @@ export const insideHeelHookScenario: ScenarioConfig = {
   },
   applyPostPoseIK(defender, attacker, _values, enabledFulcrums, body) {
     const defEnv = getBodyEnvelope(body.defenderKg);
+    const atkEnv = getBodyEnvelope(body.attackerKg);
     const defLm = defender.getLandmarks();
     const atkLm = attacker.getLandmarks();
     const hasKneeLine = enabledFulcrums.has('knee_line');
     const hasHip = enabledFulcrums.has('hip_block');
     const hasCup = enabledFulcrums.has('heel_cup');
 
-    // 右腿（膝线夹腿）：绕过受技者右大腿膝线之上压锁
-    const kneeLineTarget = hasKneeLine
-      ? new THREE.Vector3(defLm.kneeR.x + defEnv.thighRadius + 0.08, 0.14, defLm.kneeR.z - 0.12)
-      : new THREE.Vector3(atkLm.hipR.x - 0.28, 0.10, atkLm.pelvis.z + 0.36);
-    solveLimbIK(
-      attacker,
-      'legR',
-      kneeLineTarget,
-      new THREE.Vector3(defLm.kneeR.x - 0.08, defLm.kneeR.y + 0.28, defLm.kneeR.z - 0.16),
-      130,
-    );
+    // pelvisTurn≈96 => attacker.legL 在 -Z（靠近受技者大腿/膝线），attacker.legR 在 +Z（靠近小腿/远端）
+    // 上方钳腿 legL（膝线夹腿）：高抬跨越受技者右大腿上方并落于内侧安全位
+    if (hasKneeLine) {
+      solveTwoBoneIK(
+        attacker,
+        'legL',
+        new THREE.Vector3(defLm.kneeR.x + defEnv.thighRadius + atkEnv.shinRadius + 0.18, defLm.kneeR.y + 0.16, defLm.kneeR.z - 0.12),
+        new THREE.Vector3(defLm.kneeR.x - 0.08, defLm.kneeR.y + defEnv.thighRadius + atkEnv.thighRadius + 0.42, defLm.kneeR.z - 0.10),
+        { maxFlexDeg: 132 },
+      );
+    } else {
+      solveTwoBoneIK(
+        attacker,
+        'legL',
+        new THREE.Vector3(atkLm.hipL.x - 0.22, 0.10, atkLm.pelvis.z - 0.30),
+        new THREE.Vector3(defLm.hipR.x - 0.34, defLm.hipR.y + 0.22, defLm.hipR.z - 0.10),
+        { maxFlexDeg: 128 },
+      );
+    }
 
-    // 左腿（髋部阻挡）：顶住受技者右髋外侧防滚逃
-    const hipBlockTarget = hasHip
-      ? new THREE.Vector3(defLm.hipR.x - defEnv.pelvisHalfWidth * 0.6, defLm.hipR.y + 0.16, defLm.hipR.z + 0.14)
-      : new THREE.Vector3(atkLm.hipL.x - 0.26, 0.10, atkLm.pelvis.z - 0.30);
-    solveLimbIK(
-      attacker,
-      'legL',
-      hipBlockTarget,
-      new THREE.Vector3(defLm.hipR.x - 0.22, defLm.hipR.y + 0.32, defLm.hipR.z - 0.04),
-      128,
-    );
+    // 下方楔腿 legR（髋部/大腿内侧阻挡）：贴垫面从受技者右大腿/膝盖下方穿过至内侧
+    if (hasHip) {
+      solveTwoBoneIK(
+        attacker,
+        'legR',
+        new THREE.Vector3(defLm.kneeR.x + defEnv.thighRadius + atkEnv.shinRadius + 0.18, 0.075, defLm.kneeR.z + 0.08),
+        new THREE.Vector3(defLm.kneeR.x - 0.04, 0.085, defLm.kneeR.z + 0.24),
+        { maxFlexDeg: 128 },
+      );
+    } else {
+      solveTwoBoneIK(
+        attacker,
+        'legR',
+        new THREE.Vector3(atkLm.hipR.x - 0.26, 0.10, atkLm.pelvis.z + 0.34),
+        new THREE.Vector3(defLm.kneeR.x - 0.28, defLm.kneeR.y + 0.24, defLm.kneeR.z + 0.14),
+        { maxFlexDeg: 130 },
+      );
+    }
 
-    // 先将腿部 IK 完成后的施技者准确落回垫面 y=0.002，再解双手足跟杯扣 IK
     const minY = attacker.getMinGroundY();
     if (Number.isFinite(minY)) attacker.translateWorld(0, 0.002 - minY, 0);
 
     const atkLmG = attacker.getLandmarks();
-    // 双手足跟杯扣：直接环抱受技者右脚跟跟骨与踝部
+    // 双手足跟杯扣：贴身兜住受技者右脚跟跟骨并闭环抱扣
     if (hasCup) {
-      solveLimbIK(
-        attacker,
-        'armR',
-        defLm.heelR.clone().add(new THREE.Vector3(0.02, -0.02, 0.0)),
-        new THREE.Vector3(atkLmG.shoulderR.x - 0.18, defLm.ankleR.y - 0.02, defLm.ankleR.z + 0.22),
-      );
-      solveLimbIK(
+      solveTwoBoneIK(
         attacker,
         'armL',
-        defLm.ankleR.clone().add(new THREE.Vector3(0.02, 0.04, 0.02)),
-        new THREE.Vector3(atkLmG.shoulderL.x - 0.16, defLm.ankleR.y + 0.18, defLm.ankleR.z - 0.18),
+        defLm.heelR.clone().add(new THREE.Vector3(-0.02, -0.02, 0.0)),
+        new THREE.Vector3(atkLmG.shoulderL.x - 0.18, defLm.ankleR.y + 0.18, defLm.ankleR.z - 0.22),
+      );
+      solveLimbToAnchor(
+        attacker,
+        'armR',
+        attacker,
+        'leftWrist',
+        new THREE.Vector3(atkLmG.shoulderR.x - 0.18, Math.max(0.08, defLm.ankleR.y - 0.06), defLm.ankleR.z + 0.22),
+        new THREE.Vector3(0.02, 0.01, -0.02),
       );
     } else {
       solveLimbIK(

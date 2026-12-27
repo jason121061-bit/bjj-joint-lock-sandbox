@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ATTACKER_PALETTE, DEFENDER_PALETTE, Mannequin } from '../body/Mannequin';
+import { buildPelvisQuaternion } from '../model/kinematics';
 import type { JointAngles, MannequinPlacement } from '../model/types';
 import type { BlendedMannequinFrame, BoneKey, EasingKind, FighterProfile } from './tacticalTypes';
 
@@ -31,10 +32,11 @@ function eulerQuat(xDeg: number, yDeg: number, zDeg: number, order: THREE.EulerO
   return [q.x, q.y, q.z, q.w];
 }
 
-/** 严格按 Mannequin.ts 关节欧拉顺序转换 19 个骨骼局部四元数，避免 180° 旋转反转/抖动 */
+/** 严格按 Mannequin.ts 关节顺序转换 19 个骨骼局部四元数，骨盆采用无万向节死锁的四元数合成 */
 export function jointAnglesToBoneQuaternions(p: JointAngles): Record<BoneKey, [number, number, number, number]> {
+  const pq = buildPelvisQuaternion(p.pelvisTilt, p.pelvisTurn, p.pelvisSide);
   return {
-    pelvis: eulerQuat(p.pelvisTilt - 90, p.pelvisTurn, p.pelvisSide, 'YXZ'),
+    pelvis: [pq.x, pq.y, pq.z, pq.w],
     spine: eulerQuat(p.spineFlex, p.spineTurn ?? 0, 0, 'YXZ'),
     neck: eulerQuat(p.neckFlex, p.neckTurn ?? 0, 0, 'YXZ'),
 

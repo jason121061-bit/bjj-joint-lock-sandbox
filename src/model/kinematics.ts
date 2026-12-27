@@ -1,4 +1,26 @@
+import * as THREE from 'three';
 import type { JointAngles } from './types';
+
+const DEG = Math.PI / 180;
+const UNIT_X = new THREE.Vector3(1, 0, 0);
+const UNIT_Y = new THREE.Vector3(0, 1, 0);
+const UNIT_Z = new THREE.Vector3(0, 0, 1);
+
+/**
+ * Non-singular pelvis quaternion: qTurn(world Y) * qRoll(Z, -pelvisSide) * qTilt(X, pelvisTilt - 90).
+ * When supine (pelvisTilt = 0), negative pelvisSide smoothly rolls chest toward -X (right hip on mat,
+ * left hip lifted) with zero 'YXZ' gimbal-lock clock-hand spinning.
+ */
+export function buildPelvisQuaternion(
+  pelvisTilt: number,
+  pelvisTurn: number,
+  pelvisSide: number,
+): THREE.Quaternion {
+  const qTurn = new THREE.Quaternion().setFromAxisAngle(UNIT_Y, pelvisTurn * DEG);
+  const qRoll = new THREE.Quaternion().setFromAxisAngle(UNIT_Z, -pelvisSide * DEG);
+  const qTilt = new THREE.Quaternion().setFromAxisAngle(UNIT_X, (pelvisTilt - 90) * DEG);
+  return qTurn.multiply(qRoll).multiply(qTilt).normalize();
+}
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
